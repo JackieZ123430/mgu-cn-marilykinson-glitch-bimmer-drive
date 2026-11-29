@@ -438,6 +438,8 @@ mgu.run({
                 if (c.target === 'panel') v.discs[side] = { x: c.x, y: c.y, w: c.w, h: c.h };
                 else if (c.target === 'map') v.discs[side] = { x: UI.MAP.x + c.x, y: UI.MAP.y + c.y, w: c.w, h: c.h };
             });
+            const ar4 = L.allRect(targets);
+            v.allRect = { x: UI.MAP.x + ar4.x, y: UI.MAP.y + ar4.y, w: ar4.w, h: ar4.h };
             if (s.front !== 'off' || lastPlan.view === 'front') {
                 const f = L.frontConfig(s, targets);
                 v.frontRect = { x: UI.MAP.x + f.x, y: UI.MAP.y + f.y, w: f.w, h: f.h };

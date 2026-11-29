@@ -102,8 +102,10 @@ function drawCluster(cv, G, t, p, v, editingSide) {
     });
 
     if (v.shown === 'all') {
-        cv.strokeRoundRect(X(MAP.x + 224), Y(MAP.y), 640 * k, 480 * k, 8, 3, go);
-        cv.text('4 CAMERA', X(PANEL.w / 2), Y(MAP.y + 60), 15, go, { literal: true, align: 'center', font: 'bold', spacing: 1.5 });
+        // the box the helper is told to draw in (logic.allRect), not a picture of its own
+        const a = v.allRect || { x: MAP.x + 224, y: MAP.y, w: 640, h: 480 };
+        cv.strokeRoundRect(X(a.x), Y(a.y), a.w * k, a.h * k, 8, 3, go);
+        cv.text('4 CAMERA', X(a.x + a.w / 2), Y(a.y + 60), 15, go, { literal: true, align: 'center', font: 'bold', spacing: 1.5 });
     }
 
     // Draw live speed sign on the cluster schematic when enabled!

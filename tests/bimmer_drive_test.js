@@ -68,6 +68,26 @@ function ok(cond, msg) {
     const vc = L.viewConfig({ layer: 'make' }, null, 'left', 'left', false);
     ok(vc.persist === 0, 'layer=make sets persist=0 so idle holds zero video slots');
 
+    // four cameras: one 4:3 box centred on the map, the same whichever side was used last and wherever the mirror discs are
+    const allL = L.viewConfig({}, null, 'left', 'all', false), allR = L.viewConfig({ place: 'side', size: 'large' }, null, 'right', 'all', false);
+    ok(allL.target === 'map' && allL.w === 640 && allL.h === 480 && allL.x === 224 && allL.y === 0, 'four-camera view is 640x480 centred on the 1088x480 map');
+    ok(['target', 'w', 'h', 'x', 'y'].every((k) => allL[k] === allR[k]), 'four-camera box does not follow the last side or the mirror placement');
+    ok(allL.all === '0,0,1000,1000' && allL.left === L.viewConfig({}, null, 'left', 'left', false).left, 'four-camera config keeps the crops');
+    const sideL = L.viewConfig({}, null, 'left', 'left', false);
+    ok(sideL.target === 'panel' && sideL.w === 320, 'mirror view keeps its own box');
+    const small = L.allRect({ map: { w: 600, h: 300 } });
+    ok(small.w === 400 && small.h === 300 && small.x === 100 && small.y === 0, 'four-camera box shrinks to a smaller map, still 4:3 and centred');
+    {
+        const calls = [];
+        const cvA = new Proxy({}, { get: (_, k) => (k === 'own' ? false : (...a) => { calls.push([k, a]); return 0; }) });
+        const GA = new Proxy({ TOP: 0, MARGIN: 0 }, { get: (o, k) => (k in o ? o[k] : () => '#000') });
+        let drew = true;
+        try { UI.draw(cvA, GA, {}, { page: 0, shown: 'all', allRect: { x: UI.MAP.x + allL.x, y: UI.MAP.y + allL.y, w: allL.w, h: allL.h }, rows: [] }, {}); } catch (e) { drew = e; }
+        const pic = UI.PICS[0];
+        const box = calls.filter((c) => c[0] === 'strokeRoundRect' && Math.abs(c[1][2] - 640 * pic.k) < 0.01 && Math.abs(c[1][3] - 480 * pic.k) < 0.01)[0];
+        ok(drew === true && !!box && (Math.abs(box[1][0] - (pic.x + (UI.MAP.x + 224) * pic.k)) < 0.01), 'preview draws the four-camera box where the helper puts it');
+    }
+
     // Verify signPosReset null & undefined never coerce to x=0,y=0
     const gNull = L.signGeometry(null, { signMapX: null, signMapY: null, signSide: 'right' }, 'map');
     const gUndef = L.signGeometry(null, { signSide: 'right' }, 'map');

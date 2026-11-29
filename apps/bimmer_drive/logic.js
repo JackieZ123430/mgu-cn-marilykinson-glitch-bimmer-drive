@@ -233,6 +233,23 @@ function frontConfig(s, targets, dual) {
     };
 }
 
+/**
+ * Where the four-camera picture goes: a 4:3 box centred on the cluster map, whatever the mirror cameras' place is
+ * (it used to take the mirror disc's box at the side used last). The app's preview draws this same box.
+ */
+const ALL_SIZE = [640, 480];
+function allRect(targets) {
+    const t = (targets && targets.map) || { w: 1088, h: 480 };
+    let h = Math.min(ALL_SIZE[1], t.h), w = Math.round(h * ALL_SIZE[0] / ALL_SIZE[1]);
+    if (w > t.w) { w = t.w; h = Math.round(w * ALL_SIZE[1] / ALL_SIZE[0]); }
+    w -= w % 4;
+    h -= h % 2;
+    let x = Math.round((t.w - w) / 2), y = Math.round((t.h - h) / 2);
+    x -= x % 2;
+    y -= y % 2;
+    return { target: 'map', w, h, x, y };
+}
+
 function viewConfig(settings, targets, side, view, dual) {
     const s = settings || {};
     if (view === 'front') return frontConfig(s, targets, dual);
@@ -303,6 +320,7 @@ function viewConfig(settings, targets, side, view, dual) {
         out.left_rim = rim;
         out.right_rim = rim;
     }
+    if (view === 'all') Object.assign(out, allRect(targets));
     return out;
 }
 
@@ -530,7 +548,7 @@ function signReport(st, s) {
 
 module.exports = {
     decode, decodeReverse, decodeNight, field, createBlinker, camState, parseTargets, zoomCrop,
-    viewConfig, frontConfig, plan, CONTROL, HEIGHTS, GAUGE, FRONT_SIZES, frontCrop, auxConfig,
+    viewConfig, frontConfig, allRect, plan, CONTROL, HEIGHTS, GAUGE, FRONT_SIZES, frontCrop, auxConfig,
     arWanted, arConfig, calib, CALIB, AR_NEAR_M, arNearM,
     SIGN_SIZES, SIGN_TARGETS, signGeometry, signReport,
 };
