@@ -32,7 +32,7 @@ const wocMirror = require('./woc-mirror');
 const vmHud = require('./vm-hud');
 const dbusBluezHud = require('./dbus-bluez-hud');
 
-const VERSION = '1.1.4';
+const VERSION = '1.1.5';
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
 
 const CFG = {
@@ -1540,7 +1540,7 @@ function run() {
                 vmhud.next = Number.isInteger(nxt) && nxt >= 5 && nxt <= 199 ? nxt : null;
                 vmhud.camDist = Number.isFinite(Number(msg.dist)) ? Number(msg.dist) : null;
                 vmhud.camType = Number.isFinite(Number(msg.camType)) ? Number(msg.camType) : null;
-                vmhud.hint = vmHud.camTypeHint(vmhud.camType);
+                vmhud.hint = vmHud.alertHint(vmhud.alert);   // nothing ahead: no hint (camType is the first tuple's type, 1 even then)
                 vmhud.packets++;
                 try { coordinate(now); } catch (e) {}
             },

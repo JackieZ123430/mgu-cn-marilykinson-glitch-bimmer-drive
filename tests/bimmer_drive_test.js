@@ -365,7 +365,7 @@ async function runIntegration() {
     // Pre-populate leftover stale file in compatDir to verify ensureCompatSymlink replaces leftover directory cleanly
     fs.writeFileSync(path.join(compatDir, 'status.json'), '{}');
 
-    fs.writeFileSync(path.join(appRoot, 'source/javascript/kit/app-spec.json'), JSON.stringify({ id: 'bimmer_drive', version: '1.1.4' }));
+    fs.writeFileSync(path.join(appRoot, 'source/javascript/kit/app-spec.json'), JSON.stringify({ id: 'bimmer_drive', version: '1.1.5' }));
     fs.writeFileSync(path.join(anhRoot, 'source/javascript/kit/app-spec.json'), JSON.stringify({ id: 'anh_dai_dien', version: '1.0.3' }));
     fs.writeFileSync(path.join(wocRun, 'status.json'), JSON.stringify({ state: 'starting', reason: 'under an alert on the cluster', target: 'map', cluster: 1, hud: 1, hud_state: 'showing', hide_bmw_guidance: 1 }));
 
@@ -528,13 +528,13 @@ setInterval(() => {
     await sleep(400);
 
     const st0 = JSON.parse(fs.readFileSync(path.join(runDir, 'status.json'), 'utf8'));
-    ok(st0.version === '1.1.4' && st0.shown.indexOf('map') >= 0, 'v1.1.4 coordinator renders map layer while waze-on-cluster is suspended');
+    ok(st0.version === '1.1.5' && st0.shown.indexOf('map') >= 0, 'v1.1.5 coordinator renders map layer while waze-on-cluster is suspended');
     ok(selectedAdapter === '/org/bluez/hci1' && seenAliasWrites.length === 0, 'dbus-bluez-hud prefers secondary hci1 over hci0 and never renames Adapter1.Alias');
     const fullHudReply = Buffer.concat(seenNotifyChunks);
     ok(fullHudReply.toString('utf8').indexOf('MODEL:H1N,HW:1.0,FW:1.0,PROTOCOL:2.2.2') >= 0, 'dbus-bluez-hud emits chunked PropertiesChanged HUDInfo reply over D-Bus');
     ok(st0.vmhud && st0.vmhud.connected === true && st0.vmhud.bleState === 'advertising' && st0.vmhud.bleDetail === 'hci1 ok' && st0.vmhud.limit === 80 && st0.limit === 80 && st0.source === 'vmhud',
         'Live BlueZ GATT VietMap HUD connection updates cluster sign to 80 km/h with source=vmhud');
-    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.1.4', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
+    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.1.5', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
 
     // Test ESP32 USB Serial Bridge: must IGNORE BMW internal ttyACM0 (no allowlisted idVendor) and ACCEPT ESP32 VID 303a
     const mockSysTty = path.join(tmp, 'sys-tty');
@@ -567,6 +567,14 @@ setInterval(() => {
     ok(sc1.limit === 50 && sc1.alert && sc1.alert.type === 1 && sc1.alert.dist === 347 && sc1.alert.speed === 60, 'splitCams: a camera 347 m ahead is the alert, the sign stays 50');
     const sc2 = VH.splitCams([[2, 800, 0], [3, 120, 0], [0, 100, 80], 'x', [0, 5]]);
     ok(sc2.limit === 80 && sc2.alert.type === 3 && sc2.alert.dist === 120 && sc2.alert.speed === null, 'splitCams: nearest camera wins, bad tuples are skipped');
+    // names come from what was seen on the road (2026-11-29): type 1 without a speed = surveillance camera; nothing ahead = no hint
+    ok(VH.alertHint({ type: 1, dist: 397, speed: null }) === 'Camera giám sát' && VH.alertHint({ type: 1, dist: 200, speed: 60 }) === 'Camera tốc độ 60', 'alertHint: type 1 is a surveillance camera, a tuple with a speed is a speed camera');
+    ok(VH.alertHint(null) === null && VH.alertHint({ type: 3, dist: 50, speed: null }) === 'Cảnh báo loại 3' && VH.camTypeHint(1) === null, 'alertHint: no alert gives no hint, unseen types are named by number');
+    ok(VH.alertHint(VH.splitCams([[1, 34464, 0], [0, 100, 60]]).alert) === null, 'alertHint: "nothing ahead" (34464) is not called a camera');
+    {
+        const drive = VH.splitCams([[1, 0x018d, 0], [0, 100, 60]]);
+        ok(drive.limit === 60 && drive.alert.dist === 397 && drive.alert.speed === null && VH.alertHint(drive.alert) === 'Camera giám sát', 'splitCams: the frame seen while driving (01018d00 0000643c) is sign 60 + a camera in 397 m');
+    }
     ok(VH.splitCams(undefined).known === false && VH.splitCams([]).limit === null, 'splitCams: an old bridge without cams is told apart from an empty list');
     ok(BD.alertMetres(347) === 350 && BD.alertMetres(4) === 10 && BD.alertMetres(1234) === 1250 && BD.alertMetres(0) === null, 'alertMetres rounds to 10 m below 1 km and 50 m above');
     const pxAl = BD.drawAlert(80, 350), pxAlIcon = BD.drawAlert(128, null);

@@ -63,15 +63,23 @@ function readUsbVendor(devName, sysTtyDir) {
     return null;
 }
 
-const CAM_TYPE_HINTS = {
-    1: 'Camera tốc độ',
-    2: 'Camera đèn đỏ',
-    3: 'Khu dân cư',
-    4: 'Biển tốc độ',
-};
+/**
+ * What to call an alert (splitCams' { type, dist, speed }) in the app's report.
+ * Known from one drive (2026-11-29, VietMap Live 3.4.5, ~15 alerts): every one was type 1 with speed 0, on a
+ * route the driver recalls as having surveillance cameras only, no speed cameras. So type 1 without a speed is
+ * called a surveillance camera; a tuple that carries a speed is taken for a speed camera (not seen yet); any
+ * other type is named by its number until it has been seen on the road. No alert, no hint.
+ */
+function alertHint(alert) {
+    if (!alert || !Number.isInteger(alert.type)) return null;
+    if (alert.speed) return 'Camera tốc độ ' + alert.speed;
+    if (alert.type === 1) return 'Camera giám sát';
+    return 'Cảnh báo loại ' + alert.type;
+}
 
-function camTypeHint(type) {
-    return Object.prototype.hasOwnProperty.call(CAM_TYPE_HINTS, type) ? CAM_TYPE_HINTS[type] : null;
+/** the old table of guessed type names is gone: the type of the tuple that carries the sign says nothing about a camera */
+function camTypeHint() {
+    return null;
 }
 
 function crc16Modbus(buf) {
@@ -347,7 +355,9 @@ function createRawFilter(opts) {
  * camera ahead - 34464 is 100000 cut to 16 bits, the app's "nothing ahead".
  *   - limit: the speed of the type-0 tuple (nearest one when several);
  *   - alert: the nearest tuple of any other type with a real distance (a camera ahead).
- * Which type number means which camera is not known yet: every alert is shown as "camera".
+ * Confirmed while driving (2026-11-29): the alert tuple counts down every second from ~400 m to a few metres,
+ * then goes back to 34464; the sign tuple stays [0, 100, limit]. Only type 1 with speed 0 was seen (see alertHint):
+ * every alert is drawn as the same camera plate.
  */
 const CAM_NONE_DIST = 100000 & 0xFFFF;
 function splitCams(cams) {
@@ -489,6 +499,7 @@ module.exports = {
     ADV_NAME,
     createRawFilter,
     splitCams,
+    alertHint,
     CAM_NONE_DIST,
     HUD_INFO_STR,
     USB_BRIDGE_VIDS,

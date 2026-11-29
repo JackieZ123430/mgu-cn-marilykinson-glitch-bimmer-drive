@@ -46,7 +46,8 @@ arduino-cli compile -b esp32:esp32:esp32c6:CDCOnBoot=cdc --output-dir out-c6 /tm
 `cams` là nguyên văn các bộ `[loại, khoảng cách (m), tốc độ]` VietMap gửi trong gói camera (lệnh `01`). Từ `bimmer-drive` 1.1.4, xe tự tách từ đây:
 * **Biển tốc độ** = bộ có loại `0` (ví dụ `[0,100,50]` = biển 50).
 * **Camera phía trước** = bộ loại khác `0` có khoảng cách thật -> hiện biểu tượng camera cạnh biển tốc độ trên đồng hồ, và trên HUD kính lái kèm số mét còn lại. Khoảng cách `34464` (= 100000 cắt còn 16 bit) nghĩa là "không có gì phía trước".
-* Mã loại nào ứng với camera tốc độ / đèn đỏ / khu dân cư / cấm vượt thì **chưa đối chiếu được**: hiện mọi cảnh báo đều vẽ chung biểu tượng camera, loại được ghi vào nhật ký (`vm-hud (usb): camera type N in D m`).
+* **Đã đối chiếu khi chạy xe (29/11/2026, VietMap Live 3.4.5, ~15 cảnh báo):** bộ cảnh báo đếm ngược mỗi giây từ khoảng 400 m xuống vài mét rồi trở về `34464`; bộ biển luôn là `[0,100,<tốc độ>]`. Tất cả cảnh báo gặp được đều là **loại `1`, tốc độ `0`** trên tuyến chỉ có camera giám sát (không có camera phạt tốc độ) -> từ `bimmer-drive` 1.1.5 app gọi loại `1` không kèm tốc độ là "Camera giám sát", bộ có kèm tốc độ là "Camera tốc độ" (chưa gặp thực tế), loại khác ghi theo số. Mọi cảnh báo vẫn vẽ chung biểu tượng camera; loại được ghi vào nhật ký (`vm-hud (usb): camera type N in D m`).
+* Hai lệnh khác app gửi lúc chạy, chưa rõ nghĩa và đang được bỏ qua: `53 01` (một lần, ngay sau khi qua điểm cảnh báo) và `04 00000000` (vài lần).
 `bimmer-drive` tự động đọc dòng JSON này từ `/dev/ttyACM*` / `/dev/ttyUSB*`, cập nhật biển P.127 trên đồng hồ + kính lái HUD ngay lập tức mà không cần nhập mã ghép đôi 6 số.
 
 ## Nhật ký byte thô trên xe
