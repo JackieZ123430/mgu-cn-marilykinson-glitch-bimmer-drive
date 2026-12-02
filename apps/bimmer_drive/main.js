@@ -280,7 +280,7 @@ mgu.run({
             return {
                 mode: s.signMode, show: s.signShow, empty: s.signEmpty, frontcam: s.signFrontcam,
                 side: s.signSide, hudSide: s.signHudSide, size: s.signSize, source: s.signSource,
-                camera: s.signCamera, bmwmap: s.signBmwMap, minLimit: s.signMinLimit, screen: s.signScreen,
+                camera: s.signCamera, bmwmap: s.signBmwMap, minLimit: s.signMinLimit,
                 warn: s.signWarn, probe: s.signProbe, mapX: s.signMapX, mapY: s.signMapY, hudX: s.signHudX, hudY: s.signHudY,
             };
         }
@@ -425,10 +425,9 @@ mgu.run({
                 signOn: s.signMode !== 'off', signEmpty: s.signEmpty, signShowLabel: label('signShow'),
                 signShowShort: s.signShow === 'cluster' ? 'Đồng hồ' : s.signShow === 'hud' ? 'HUD' : 'Cả hai',
                 signSizeLabel: label('signSize'),
-                signLimit: sr.limit || sr.vmhudLimit || sr.phoneLimit, signDashes: sr.dashes, signReport: sr,
+                signLimit: sr.limit || sr.vmhudLimit, signDashes: sr.dashes, signReport: sr,
                 signMap, signHud, signDragging: !!dragSign,
                 hudBox: st && st.waze && st.waze.hudBox,
-                pairCode: st && st.pairing && st.pairing.code ? String(st.pairing.code) : null,
                 vmcOn: s.vmcMode === 'on', vmcRunning: !!(st && st.vmc && st.vmc.running), vmcViewLabel: label('vmcView'),
             };
 
@@ -461,7 +460,7 @@ mgu.run({
             const fresh = n && n.picture_age_ms >= 0 && n.picture_age_ms < 1500;
             const signalOk = lightState === 'Đã kết nối';
             const signTxt = !v.signOn ? 'Đang tắt'
-                : sr.limit ? ('Biển ' + sr.limit + ' km/h (' + (sr.source === 'camera' ? 'Camera BMW' : sr.source === 'vmhud' ? 'VietMap HUD' : sr.source === 'phone' ? 'VietMap ĐT' : sr.source === 'bmwmap' ? 'Bản đồ BMW' : 'Màn giữa') + ')' + (st && st.over ? ' · VƯỢT TỐC' : ''))
+                : sr.limit ? ('Biển ' + sr.limit + ' km/h (' + (sr.source === 'camera' ? 'Camera BMW' : sr.source === 'vmhud' ? 'VietMap HUD' : 'Bản đồ BMW') + ')' + (st && st.over ? ' · VƯỢT TỐC' : ''))
                     : sr.dashes ? 'Đang hiện --- (chưa có biển)' : 'Chưa có biển';
             v.rows = [
                 { label: 'Xi nhan', text: SIDE[blinker.state()] + (signalOk ? '' : ' (' + lightState + ')'), kind: signalOk ? (blinker.state() === 'WAITING' ? 'dim' : 'go') : 'warn' },
@@ -559,12 +558,6 @@ mgu.run({
             signSizeCycle: cycle('signSize'),
             vmcToggle: () => settings.set('vmcMode', settings.get('vmcMode') === 'on' ? 'off' : 'on'),
             vmcViewCycle: cycle('vmcView'),
-            newCode: () => {
-                const now = Date.now();
-                if (ensureSocket(now) && ctlSock) { try { ctlSock.write(JSON.stringify({ cmd: 'pair-new' }) + '\n'); } catch (e) {} }
-                else { try { putFile('pair-new', '1', now); } catch (e) {} }
-                setTimeout(repaint, 250);
-            },
             // Position tab
             posModeToggle: () => { posMode = posMode === 'cam' ? 'sign' : 'cam'; test = null; tick(); repaint(); },
             side: () => { edit = edit === 'left' ? 'right' : 'left'; tick(); repaint(); },

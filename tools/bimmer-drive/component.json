@@ -1,9 +1,9 @@
 {
   "id": "bimmer-drive",
   "kind": "tool",
-  "version": "1.1.5",
+  "version": "1.2.0",
   "title": "Trợ thủ Camera & VietMap",
-  "description": "Dịch vụ gốc hợp nhất cho Camera xi nhan, Camera trước AR dẫn đường, Biển báo tốc độ VietMap HUD (BLE/USB) / VietMap ĐT / KAFAS / Bản đồ BMW (kèm biển --- chuẩn hãng) và Đưa màn giữa lên đồng hồ; đồng thời kích hoạt MGU Studio theo yêu cầu (0 MB RAM khi không mở).",
+  "description": "Dịch vụ gốc hợp nhất cho Camera xi nhan, Camera trước AR dẫn đường, Biển báo tốc độ & cảnh báo camera VietMap HUD (USB/BLE) / KAFAS / Bản đồ BMW (kèm biển --- chuẩn hãng) và Đưa màn giữa lên đồng hồ; đồng thời kích hoạt MGU Studio theo yêu cầu (0 MB RAM khi không mở).",
   "license": "GPL-3.0-or-later",
   "mguHmi": [
     "ID7"
@@ -44,18 +44,6 @@
     },
     {
       "path": "digits.json",
-      "mode": "0644"
-    },
-    {
-      "path": "digit-templates.json",
-      "mode": "0644"
-    },
-    {
-      "path": "jpeg.js",
-      "mode": "0644"
-    },
-    {
-      "path": "signread.js",
       "mode": "0644"
     },
     {

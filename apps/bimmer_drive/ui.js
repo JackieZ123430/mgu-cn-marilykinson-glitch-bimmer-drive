@@ -4,7 +4,7 @@
  *
  * Tabs:
  *   0 "Tổng quan"        Live cluster schematic showing BOTH camera views AND speed-limit sign + 6 status rows + quick controls
- *   1 "Biển báo & AA"    Vietnam speed sign / "---", 6-digit Pairing Code, sign source diagnostics & Center-Screen Mirror controls
+ *   1 "Biển báo & AA"    Vietnam speed sign / "---", VietMap HUD (USB/BLE) status, sign source diagnostics & Center-Screen Mirror controls
  *   2 "Vị trí"           Interactive drag-and-drop & arrow placement for BOTH Mirror Cameras AND Speed Sign (Cluster & HUD)
  *   3 "Canh chỉnh"       Mirror camera pan/zoom + 8-parameter Front Camera AR road perspective calibration
  *   4 "Dẫn đường"        Live Navigation / CarPlay / Android Auto next-turn status, AR mode & 25s demo
@@ -161,21 +161,47 @@ function drawSignsAndMirror(cv, G, t, v, act) {
     const go = t.go || '#2fd27a', red = t.crit || '#ef2b2d', acc = t.accent2 || '#81c4ff';
     const sr = v.signReport || {};
 
-    // Left column: Speed Sign + Pairing Code Box
+    // Left column: Speed Sign + VietMap HUD (USB / BLE) Status Card
+    const hud = sr.hud || null;
     const cx = 250, cy = G.TOP + 132, R = 86;
-    drawSignDisc(cv, cx, cy, R, sr.limit || sr.vmhudLimit || sr.phoneLimit, t, G, sr.dashes && v.signOn);
+    drawSignDisc(cv, cx, cy, R, sr.limit || sr.vmhudLimit, t, G, sr.dashes && v.signOn);
     const srcLabel = sr.limit
-        ? (sr.source === 'camera' ? 'Nguồn: Camera KAFAS BMW' : sr.source === 'vmhud' ? 'Nguồn: VietMap HUD (BLE/USB)' : sr.source === 'phone' ? 'Nguồn: VietMap Live (ĐT)' : sr.source === 'bmwmap' ? 'Nguồn: Bản đồ BMW' : 'Đang hiện trên đồng hồ')
+        ? (sr.source === 'camera' ? 'Nguồn: Camera KAFAS BMW'
+            : sr.source === 'vmhud' ? ('Nguồn: VietMap HUD (' + (hud && hud.transport === 'usb' ? 'USB' : 'BLE') + ')')
+                : sr.source === 'bmwmap' ? 'Nguồn: Bản đồ BMW' : 'Đang hiện trên đồng hồ')
         : sr.dashes && v.signOn ? 'Chưa có biển · hiện --- chuẩn BMW' : 'Chưa có giới hạn tốc độ';
     cv.text(srcLabel, cx, cy + R + 28, 16, t.dim, { literal: true, align: 'center', font: 'label' });
 
-    // Pairing card directly below the sign
-    const px = 56, py = G.TOP + 262, pw = 388, ph = 110;
+    // VietMap HUD connection card directly below the sign
+    const px = 56, py = G.TOP + 266, pw = 388, ph = 106;
+    let hudMain = 'Chưa cắm USB HUD', hudKind = 'dim', hudSub = 'Cắm mạch ESP32 vào cổng USB xe';
+    if (!hud) {
+        hudMain = 'Trợ thủ chưa chạy'; hudKind = 'warn'; hudSub = 'Kiểm tra bimmer-drive trên MGU Store';
+    } else if (hud.disabled) {
+        hudMain = 'Đang tắt (chỉ BMW)'; hudKind = 'dim'; hudSub = 'Đổi trong Cài đặt → Biển báo tốc độ';
+    } else if (hud.connected) {
+        hudMain = 'Đã nối ' + hud.model + ' (' + (hud.transport === 'usb' ? 'USB' : 'BLE') + ')';
+        hudKind = 'go';
+        if (hud.alert && hud.alert.dist) hudSub = (hud.hint || 'Camera phía trước') + ' · còn ' + hud.alert.dist + ' m';
+        else if (hud.next) hudSub = 'Sắp tới biển ' + hud.next + ' km/h';
+        else if (hud.usbName) hudSub = 'Cổng ' + hud.usbName + ' · đang nhận dữ liệu';
+        else hudSub = 'Đang nhận dữ liệu VietMap Live';
+    } else if (hud.usbName) {
+        hudMain = 'USB ' + hud.usbName + ' · Chờ VietMap';
+        hudKind = 'acc';
+        hudSub = 'VietMap Live → Kết nối HUD → vietmap_V3';
+    } else if (hud.bleState === 'advertising') {
+        hudMain = 'BLE sẵn sàng · vietmap_V3';
+        hudKind = 'go';
+        hudSub = 'VietMap Live → Kết nối HUD → vietmap_V3';
+    }
+    const hudCol = hudKind === 'acc' ? acc : kindColor(t, hudKind);
     cv.roundRect(px, py, pw, ph, 14, G.withAlpha('#ffffff', 0.05));
-    cv.strokeRoundRect(px, py, pw, ph, 14, 1, G.withAlpha(acc, 0.28));
-    cv.text('MÃ GHÉP ĐÔI ĐIỆN THOẠI (UDP 8471)', px + 18, py + 28, 13.5, acc, { literal: true, font: 'bold' });
-    cv.text(v.pairCode ? (v.pairCode.slice(0, 3) + ' ' + v.pairCode.slice(3)) : '--- ---', px + 18, py + 76, 40, t.text, { literal: true, font: 'bold', spacing: 3 });
-    G.button(cv, t, px + pw - 134, py + 40, 118, 48, 'Đổi mã', act.newCode || nop, { key: 'vmNewCode' });
+    cv.strokeRoundRect(px, py, pw, ph, 14, 1, G.withAlpha(hud && hud.connected ? go : acc, 0.28));
+    cv.text('VIETMAP HUD (USB / BLE)', px + 18, py + 28, 13.5, acc, { literal: true, font: 'bold' });
+    cv.circle(px + 25, py + 54, 6.5, hudCol);
+    cv.text(hudMain, px + 42, py + 61, 20, hudKind === 'dim' ? t.dim : t.text, { literal: true, font: 'bold' });
+    cv.text(hudSub, px + 18, py + 88, 14.5, t.dim, { literal: true, font: 'label' });
 
     // Right column: Detailed diagnostics & Center-screen mirror status
     const rx = 488;

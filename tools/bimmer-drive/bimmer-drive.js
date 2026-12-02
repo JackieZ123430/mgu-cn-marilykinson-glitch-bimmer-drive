@@ -1,38 +1,34 @@
 'use strict';
 /**
- * bimmer-drive.js - Unified Root Cluster & Camera Coordinator for BMW MGU iDrive 7 (`1.0.0`).
+ * bimmer-drive.js - Unified Root Cluster & Camera Coordinator for BMW MGU iDrive 7 (`1.2.0`).
  *
  * Replaces THREE separate 24/7 systemd services (`xinhan-cam`, `vietmap-signs`, `vietmap-cluster`)
  * and TWO child Node workers (`nav.js`, `probe.js` unless diagnostic probing is explicitly enabled)
  * with ONE unified event-driven coordinator:
- *   1. Supervises `mgu-sidecam` (`1.0.0`) with idle H.264 loop-filter sleep & half-frame smart pairing.
+ *   1. Supervises `mgu-sidecam` (`1.0.1`) with idle H.264 loop-filter sleep & half-frame smart pairing.
  *   2. Listens on Unix control socket `/run/bimmer-drive/app/ctl.sock` (`<1ms` zero-polling IPC from `apps/bimmer_drive`)
  *      with automatic fallback to `/run/bimmer-drive/app/control.json`.
- *   3. Coordinates `cluster-render` speed-limit sign layers (`map`, `panel`, `hud`, Vietnam P.127 + OEM BMW `---` 3-dash)
- *      synchronously in-memory with `mgu-sidecam`'s front camera state and `waze-on-cluster`.
- *   4. Serves UDP `8471` (`vmsign` Android phone app pairing & instant speed-limit updates) + `nftables` rule.
+ *   3. Coordinates `cluster-render` speed-limit sign & camera-alert layers (`map`, `panel`, `hud`,
+ *      Vietnam P.127 + OEM BMW `---` 3-dash) synchronously in-memory with `mgu-sidecam` and `waze-on-cluster`.
+ *   4. Receives VietMap Live speed signs & camera alerts via USB Serial ESP32 bridge (`vm-hud.js`)
+ *      with BlueZ BLE GATT (`dbus-bluez-hud.js`) fallback.
  *   5. Embeds `woc-mirror` (`VietMap trên đồng hồ`) with zero overhead when off.
  *   6. Wakes `anh-dai-dien.service` (`MGU Studio`) on-demand only when the user opens `MGU Studio` on iDrive!
  *
  * Node 8 (ES2017) compatible, zero external npm dependencies.
  */
 const fs = require('fs');
-const os = require('os');
 const net = require('net');
 const path = require('path');
 const cp = require('child_process');
-const crypto = require('crypto');
-const dgram = require('dgram');
 const zlib = require('zlib');
 
-const jpeg = require('./jpeg');
-const signread = require('./signread');
 const signsCam = require('./signs-cam');
 const wocMirror = require('./woc-mirror');
 const vmHud = require('./vm-hud');
 const dbusBluezHud = require('./dbus-bluez-hud');
 
-const VERSION = '1.1.5';
+const VERSION = '1.2.0';
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
 
 const CFG = {
@@ -41,22 +37,16 @@ const CFG = {
     run: env('BD_RUN', '/run/bimmer-drive'),
     compatSignRun: env('BD_COMPAT_SIGN_RUN', '/run/vietmap-signs'),
     state: env('BD_STATE', '/var/opt/bimmer-drive'),
-    legacySignState: env('BD_LEGACY_SIGN_STATE', '/var/opt/vietmap-signs'),
     bin: env('BD_BIN', path.join(__dirname, 'mgu-sidecam')),
     args: env('BD_ARGS', '').split(' ').filter(Boolean),
     staleMs: Number(env('BD_STALE_MS', 2500)),
     pollMs: Number(env('BD_POLL_MS', 400)),
     log: env('BD_LOG', '/var/opt/bimmer-drive/bimmer-drive.log'),
-    pairing: env('BD_PAIRING', '1') !== '0',
-    port: Number(env('BD_PORT', 8471)),
-    ifaces: env('BD_IFACES', 'wlan_bridge,wlan0').split(',').map((s) => s.trim()).filter(Boolean),
-    nft: env('BD_NFT', 'nft'),
     systemctl: env('BD_SYSTEMCTL', 'systemctl'),
     wocRun: env('BD_WOC_RUN', '/run/waze-on-cluster'),
     wocDir: env('BD_WOC_DIR', '/var/opt/waze-on-cluster'),
     crClient: env('BD_CR_CLIENT', '/var/opt/cluster-render/current/cluster_render_client.js'),
     crSocket: env('BD_CR_SOCKET', ''),
-    phoneStaleMs: Number(env('BD_PHONE_STALE_MS', 5000)),
     vmHud: env('BD_VMHUD', '1') !== '0',
     dbusSock: env('BD_DBUS_SOCK', '/var/run/dbus/system_bus_socket'),
     vmhudStaleMs: Number(env('BD_VMHUD_STALE_MS', 15000)),
@@ -66,13 +56,8 @@ const CFG = {
     vmhudSysTty: env('BD_VMHUD_SYS_TTY', '/sys/class/tty'),
     vmhudSysBt: env('BD_VMHUD_SYS_BT', '/sys/class/bluetooth'),
     wocStaleMs: Number(env('BD_WOC_STALE_MS', 30000)),
-    ruleMs: Number(env('BD_RULE_MS', 30000)),
-    loopback: env('BD_LOOPBACK', '') === '1',
     grabber: env('BD_GRABBER', '/usr/bin/winston-grabber'),
     wayland: env('BD_XDG_RUNTIME_DIR', '/run/wayland'),
-    screenMs: Number(env('BD_SCREEN_MS', 1000)),
-    screenGeometry: env('BD_SCREEN_GEOMETRY', '960x360'),
-    screenStaleMs: Number(env('BD_SCREEN_STALE_MS', 4000)),
     camera: env('BD_CAMERA', '1') !== '0',
     someip: env('BD_SOMEIP', '/usr/lib/someip.node'),
     catalog: env('BD_CATALOG', '/etc/oap/someip/someip-interfaces.json'),
@@ -85,7 +70,6 @@ const CFG = {
 const APP = /^bimmer_drive\d*$/;
 const ANH_APP = /^anh_dai_dien\d*$/;
 const VIEWS = ['none', 'left', 'right', 'all', 'front'];
-const NFT_COMMENT = 'bimmer-drive';
 const RESTART_MS = 2000, RESTART_MAX_MS = 60000, YOUNG_MS = 10000, LOG_MAX = 512 * 1024;
 const VMHUD_SIGN_STALE_MS = 8000;
 const STATUS_FILE = () => path.join(CFG.run, 'status.json');
@@ -97,11 +81,10 @@ const SIZES = { small: { map: 96, hud: 64 }, medium: { map: 128, hud: 80 }, larg
 const HUD_SEEN = { x: 80, y: 90, w: 640, h: 300 };
 const MAP_EDGE_X = 200, MAP_TOP = 36;
 const PREVIEW_LIMIT = 60;
-const STRIKES = 20;
 
 const SIGN_DEFAULTS = {
     mode: 'on', show: 'both', side: 'right', hudSide: 'left', size: 'medium',
-    source: 'auto', screen: 'off', warn: '5', camera: 'on', probe: 'off', bmwmap: 'on',
+    source: 'auto', warn: '5', camera: 'on', probe: 'off', bmwmap: 'on',
     empty: 'dashes', frontcam: 'on', minLimit: '10',
 };
 const WARN_MAP = { off: null, '0': 0, '5': 5, '10': 10 };
@@ -155,17 +138,6 @@ function readSmallJson(p) {
     const r = readSmall(p);
     if (!r) return null;
     try { const j = JSON.parse(r.text); return j && typeof j === 'object' ? { j, mtime: r.mtime } : null; } catch (e) { return null; }
-}
-
-function writeInto(p, text, mode, uid, gid) {
-    const tmp = p + '.tmp';
-    try { fs.unlinkSync(tmp); } catch (e) {}
-    const fd = fs.openSync(tmp, 'wx', mode);
-    try {
-        fs.writeSync(fd, text);
-        if (uid !== null && uid !== undefined) fs.fchownSync(fd, uid, gid === null || gid === undefined ? -1 : gid);
-    } finally { fs.closeSync(fd); }
-    fs.renameSync(tmp, p);
 }
 
 /* ---------------- Speed-Limit Sign Renderer (Vietnam P.127 + OEM BMW "---") ---------------- */
@@ -435,7 +407,6 @@ function ensureAppRunDir(now, onOwnerChanged) {
         appRun.dir = dir; appRun.uid = owner.uid; appRun.gid = owner.gid; appRun.by = proc ? 'process' : 'data'; appRun.error = null;
         if (changed) {
             log('app RAM dir ' + dir + ': ' + owner.uid + ':' + owner.gid + ' (' + appRun.by + ')');
-            pair.written = null;
             if (onOwnerChanged) onOwnerChanged(owner);
         }
     } catch (e) {
@@ -532,161 +503,13 @@ function arLine(ar, nav, now, dataDir) {
     return JSON.stringify(out);
 }
 
-/* ---------------- Pairing & UDP 8471 Phone Protocol (`vmsign` 100% Compatible) ---------------- */
+/* ---------------- VietMap HUD State (ESP32 USB / BlueZ BLE) ---------------- */
 
-const pair = { code: null, error: null, made: null, refused: 0, from: null, at: 0, strikes: {}, newAt: 0, written: null };
-function pairFile() { return path.join(CFG.state, 'pair.json'); }
-function newCode() {
-    const n = crypto.randomBytes(4).readUInt32BE(0);
-    return String(100000 + (n % 900000));
-}
-
-function pairCode() {
-    if (pair.code) return pair.code;
-    const saved = readJson(pairFile());
-    if (saved && /^\d{6}$/.test(String(saved.code))) {
-        pair.code = String(saved.code);
-        pair.made = saved.made || null;
-        return pair.code;
-    }
-    // Seamless migration if the user previously paired with standalone vietmap-signs
-    const legacy = CFG.legacySignState ? readJson(path.join(CFG.legacySignState, 'pair.json')) : null;
-    if (legacy && /^\d{6}$/.test(String(legacy.code))) {
-        return setCode(String(legacy.code), 'migrated from vietmap-signs');
-    }
-    return setCode(newCode(), 'first start');
-}
-
-function setCode(code, why) {
-    pair.code = code;
-    pair.made = new Date().toISOString();
-    try {
-        mkdirp(CFG.state, 0o755);
-        writeAtomic(pairFile(), JSON.stringify({ code, made: pair.made }) + '\n', 0o600);
-        pair.error = null;
-    } catch (e) { pair.error = e.message; log('pairing code not saved: ' + e.message); }
-    log('pairing code: new (' + why + ')');
-    pair.written = null;
-    return code;
-}
-
-function pairToApp(now) {
-    const dir = appRun.dir;
-    if (!dir || !CFG.pairing) return;
-    const app = findApp(now);
-    const asks = [path.join(dir, 'pair-new')].concat(app ? [path.join(app.root, 'data', 'pair-new')] : []);
-    const ask = asks.filter((f) => readSmall(f));
-    if (ask.length) {
-        ask.forEach((f) => { try { fs.unlinkSync(f); } catch (e) {} });
-        if (now - pair.newAt > 3000 || now < pair.newAt) { pair.newAt = now; setCode(newCode(), 'asked in the app'); }
-    }
-    const f = path.join(dir, 'pair.json');
-    const want = JSON.stringify({ code: pairCode(), made: pair.made });
-    if (pair.written === want && fs.existsSync(f)) return;
-    try {
-        writeInto(f, want + '\n', 0o640, appRun.uid, appRun.gid);
-        pair.written = want;
-    } catch (e) { log('pairing code to app: ' + e.message); }
-}
-
-function paired(p, addr, now) {
-    if (!CFG.pairing) return true;
-    const s = pair.strikes[addr];
-    if (s && s.n >= STRIKES && now - s.at < 60000) return false;
-    const want = Buffer.from(pairCode()), got = Buffer.from(typeof p.code === 'string' ? p.code : '');
-    const ok = got.length === want.length && crypto.timingSafeEqual(got, want);
-    if (ok) { delete pair.strikes[addr]; return true; }
-    pair.strikes[addr] = s && now - s.at < 60000 ? { n: s.n + 1, at: s.at } : { n: 1, at: now };
-    const keys = Object.keys(pair.strikes);
-    if (keys.length > 64) delete pair.strikes[keys[0]];
-    if (pair.from !== addr) log('phone ' + addr + ': wrong pairing code');
-    pair.refused++; pair.from = addr; pair.at = now;
-    return false;
-}
-
-const phone = { from: null, at: 0, seq: null, limit: null, next: null, hint: null, test: false, ver: null, packets: 0, ignored: 0, bad: 0 };
 const vmhud = {
     transport: null, connected: false, model: null, at: 0,
     limit: null, next: null, nextDist: null, camType: null, camDist: null, hint: null, alert: null,
     packets: 0, bleState: 'off', bleAdapter: null, bleError: null, bleDetail: null, usbDev: null,
 };
-
-function ipv4ToInt(a) { return a.split('.').reduce((n, x) => ((n << 8) >>> 0) + (Number(x) & 255), 0) >>> 0; }
-function allowedSender(addr) {
-    if (!/^\d+\.\d+\.\d+\.\d+$/.test(addr)) return false;
-    if (CFG.loopback && /^127\./.test(addr)) return true;
-    const nets = os.networkInterfaces();
-    const a = ipv4ToInt(addr);
-    return CFG.ifaces.some((name) => (nets[name] || []).some((n) => {
-        if (n.family !== 'IPv4' && n.family !== 4) return false;
-        const m = ipv4ToInt(n.netmask || '255.255.255.255');
-        return ((a & m) >>> 0) === ((ipv4ToInt(n.address) & m) >>> 0);
-    }));
-}
-
-function parsePacket(buf) {
-    if (!buf || buf.length > 2048) return null;
-    let m;
-    try { m = JSON.parse(buf.toString('utf8')); } catch (e) { return null; }
-    if (!m || m.t !== 'vms') return null;
-    const limit = Number(m.limit);
-    if (!(Number.isInteger(limit) && limit >= 0 && limit <= 199)) return null;
-    const out = {
-        seq: Number.isFinite(Number(m.seq)) ? Number(m.seq) : null,
-        limit: limit || null,
-        test: !!m.test,
-        ver: typeof m.app === 'string' ? m.app.slice(0, 40) : null,
-        code: typeof m.code === 'string' ? m.code.slice(0, 16) : typeof m.code === 'number' ? String(m.code) : null,
-    };
-    const next = Number(m.next);
-    if (Number.isInteger(next) && next >= 5 && next <= 199) out.next = next;
-    if (typeof m.hint === 'string' && m.hint.trim()) out.hint = m.hint.trim().slice(0, 40);
-    return out;
-}
-
-/* ---------------- Firewall (`nftables`) ---------------- */
-
-const fw = { rules: [], checkedAt: 0, error: null, present: null };
-function nft(args) {
-    const r = cp.spawnSync(CFG.nft, args, { timeout: 10000, encoding: 'utf8' });
-    if (r.error || r.status !== 0) throw new Error('nft ' + args.join(' ') + ': ' + String((r.error && r.error.message) || r.stderr || ('exit ' + r.status)).trim().slice(0, 200));
-    return r.stdout || '';
-}
-
-function ourRules() {
-    let out;
-    try { out = nft(['-a', 'list', 'chain', 'ip', 'filter', 'input']); } catch (e) { return null; }
-    return out.split('\n').filter((l) => l.indexOf('comment "' + NFT_COMMENT + '"') >= 0 || l.indexOf('comment "vietmap-signs"') >= 0).map((l) => {
-        const h = /# handle (\d+)\s*$/.exec(l), i = /iifname "([^"]+)"/.exec(l), p = /dport (\d+)/.exec(l), c = /comment "([^"]+)"/.exec(l);
-        return h ? { handle: h[1], iface: i ? i[1] : null, port: p ? Number(p[1]) : null, comment: c ? c[1] : '' } : null;
-    }).filter(Boolean);
-}
-
-function removeRules() {
-    const rs = ourRules() || [];
-    rs.forEach((r) => { try { nft(['delete', 'rule', 'ip', 'filter', 'input', 'handle', r.handle]); } catch (e) { log(e.message); } });
-    return rs.length;
-}
-
-function ensureRules(now) {
-    fw.checkedAt = now;
-    try {
-        const rs = ourRules();
-        fw.present = rs !== null;
-        if (rs === null) { fw.rules = []; fw.error = null; return; }
-        const ok = rs.length === CFG.ifaces.length && CFG.ifaces.every((i) => rs.some((r) => r.iface === i && r.port === CFG.port && r.comment === NFT_COMMENT));
-        if (!ok) {
-            if (rs.length) removeRules();
-            CFG.ifaces.forEach((i) => nft(['insert', 'rule', 'ip', 'filter', 'input', 'iifname', '"' + i + '"', 'udp', 'dport', String(CFG.port), 'accept', 'comment', '"' + NFT_COMMENT + '"']));
-            log('firewall: udp ' + CFG.port + ' accepted on ' + CFG.ifaces.join(', '));
-        }
-        fw.rules = CFG.ifaces.slice();
-        fw.error = null;
-    } catch (e) {
-        fw.error = e.message;
-        log('firewall: ' + e.message);
-    }
-}
 
 /* ---------------- Waze on Cluster & Geometry ---------------- */
 
@@ -852,68 +675,7 @@ function applyAlertLayers(want) {
     });
 }
 
-/* ---------------- Optional Center Screen OCR & Diagnostic Probe ---------------- */
-
-const screen = { running: false, startedAt: 0, at: 0, limit: 0, candidate: 0, misses: 0, shots: 0, fails: 0,
-    ms: null, decodeMs: null, rings: [], error: null, geometry: CFG.screenGeometry, child: null };
-function screenFile() { return path.join(CFG.run, 'centre.jpg'); }
-function screenGrabArgs() {
-    const a = ['--screen=center'];
-    if (screen.geometry) a.push('--geometry=' + screen.geometry);
-    return a.concat(['--num-frames=1', '-p', 'jpeg_msdk(num_frames=1),file', screenFile()]);
-}
-function shootScreen(now) {
-    screen.running = true;
-    screen.startedAt = now;
-    try { fs.unlinkSync(screenFile()); } catch (e) {}
-    let child, done = false, tail = '';
-    const finish = (code, err) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        screen.child = null;
-        screen.running = false;
-        const t = Date.now();
-        screen.ms = t - now;
-        let img = null;
-        try {
-            if (err) throw err;
-            const buf = fs.readFileSync(screenFile());
-            const t0 = Date.now();
-            const r = signread.read(jpeg.decode(buf));
-            screen.decodeMs = Date.now() - t0;
-            screen.shots++; screen.fails = 0; screen.error = null;
-            screen.rings = r.rings.slice(0, 3);
-            img = r;
-        } catch (e) {
-            screen.fails++;
-            screen.error = String(e.message || e).slice(0, 160) + (code ? ' (exit ' + code + ')' : '') + (tail ? ': ' + tail.trim().split('\n').pop().slice(0, 120) : '');
-            if (screen.fails >= 2 && screen.geometry) screen.geometry = '';
-        }
-        if (img) {
-            const n = img.limit;
-            if (n && (n === screen.limit || n === screen.candidate)) {
-                screen.limit = n; screen.candidate = 0; screen.misses = 0; screen.at = t;
-            } else if (n) {
-                screen.candidate = n;
-                if (screen.limit) screen.at = t;
-            } else {
-                screen.candidate = 0;
-                if (++screen.misses >= 2) screen.limit = 0;
-                screen.at = t;
-            }
-        }
-        try { fs.unlinkSync(screenFile()); } catch (e) {}
-    };
-    try {
-        child = cp.spawn(CFG.grabber, screenGrabArgs(), { env: Object.assign({}, process.env, { XDG_RUNTIME_DIR: CFG.wayland }), stdio: ['ignore', 'ignore', 'pipe'] });
-    } catch (e) { finish(null, e); return; }
-    screen.child = child;
-    child.stderr.on('data', (d) => { tail = (tail + d).slice(-400); });
-    child.on('error', (e) => finish(null, e));
-    child.on('exit', (code) => finish(code, code ? new Error('grabber failed') : null));
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) {} finish(null, new Error('grabber timeout')); }, 5000);
-}
+/* ---------------- Optional Diagnostic Probe ---------------- */
 
 const probe = { child: null, startedAt: 0, exits: 0 };
 function probeLog() { return path.join(CFG.state, 'probe.log'); }
@@ -976,7 +738,7 @@ function readControlState(app, now) {
     const signsRaw = (c && c.signs && typeof c.signs === 'object') ? c.signs : {
         mode: saved.signMode, show: saved.signShow, empty: saved.signEmpty, frontcam: saved.signFrontcam,
         side: saved.signSide, hudSide: saved.signHudSide, size: saved.signSize, source: saved.signSource,
-        camera: saved.signCamera, bmwmap: saved.signBmwMap, minLimit: saved.signMinLimit, screen: saved.signScreen,
+        camera: saved.signCamera, bmwmap: saved.signBmwMap, minLimit: saved.signMinLimit,
         warn: saved.signWarn, probe: saved.signProbe, mapX: saved.signMapX, mapY: saved.signMapY, hudX: saved.signHudX, hudY: saved.signHudY,
     };
     const sv = Object.assign({}, SIGN_DEFAULTS);
@@ -988,7 +750,7 @@ function readControlState(app, now) {
     const srcMode = ['auto', 'vietmap', 'vietmap_only', 'bmw_only'].indexOf(sv.source) >= 0 ? sv.source : 'auto';
     const allowCam = srcMode === 'vietmap_only' ? false : (hasExplicitSource ? true : sv.camera !== 'off');
     const allowBmwMap = srcMode === 'vietmap_only' ? false : (hasExplicitSource ? true : sv.bmwmap !== 'off');
-    const allowPhone = srcMode !== 'bmw_only';
+    const allowVmHud = srcMode !== 'bmw_only';
 
     const signDesired = {
         app: app ? app.id : null,
@@ -998,8 +760,7 @@ function readControlState(app, now) {
         hudSide: sv.hudSide === 'right' ? 'right' : 'left',
         size: SIZES[sv.size] ? sv.size : 'medium',
         source: srcMode,
-        phone: allowPhone,
-        screen: sv.screen === 'on',
+        vmhud: allowVmHud,
         camera: allowCam,
         probe: sv.probe === 'on',
         bmwMap: allowBmwMap,
@@ -1056,7 +817,7 @@ function ownSpeed(now) {
     return camState.speed !== null && camState.speed <= 3 && now - camState.speedAt < 60000 && now >= camState.speedAt ? camState.speed : null;
 }
 
-function decideSigns(ctrl, nativeState, nativeFresh, isVmcGrabbing, now) {
+function decideSigns(ctrl, nativeState, nativeFresh, now) {
     const d = Object.assign({}, ctrl.signDesired);
     camState.minLimit = d.minLimit;
     if (ctrl.pvDrag) d[ctrl.pvDrag.t === 'map' ? 'mapPos' : 'hudPos'] = { x: ctrl.pvDrag.x, y: ctrl.pvDrag.y };
@@ -1065,26 +826,21 @@ function decideSigns(ctrl, nativeState, nativeFresh, isVmcGrabbing, now) {
     const frontTarget = frontCamShown ? (nativeState.target === 'panel' ? 'panel' : 'map') : null;
     const frontOn = d.on && d.frontcam && frontCamShown;
     const clusterSurface = woc.map || frontOn;
-    const phoneFresh = !!(d.phone !== false && phone.at && now - phone.at < CFG.phoneStaleMs);
-    const phoneLimit = phoneFresh && phone.limit ? phone.limit : 0;
-    const vmhudFresh = !!(d.phone !== false && vmhud.at && now - vmhud.at < (vmhud.connected ? 60000 : CFG.vmhudStaleMs));
+    const vmhudAllowed = d.vmhud !== false;
+    const vmhudFresh = !!(vmhudAllowed && vmhud.at && now - vmhud.at < (vmhud.connected ? 60000 : CFG.vmhudStaleMs));
     const vmhudLimit = vmhudFresh && vmhud.limit ? vmhud.limit : 0;
     const placing = ctrl.pvFresh;
 
     const camLimit = d.on && d.camera ? signsCam.current(camState, now, log) : 0;
-    const reading = d.on && d.screen && !isVmcGrabbing && !camLimit && !phoneFresh && !vmhudFresh && !placing && (clusterSurface || woc.hud) && renderer.installed !== false
-        && (fs.existsSync(CFG.grabber) || !path.isAbsolute(CFG.grabber));
-    if (reading && !screen.running && now - screen.startedAt >= CFG.screenMs) shootScreen(now);
-    const onScreen = reading && screen.at && now - screen.at < CFG.screenStaleMs ? screen.limit : 0;
     const mapLimit = d.on && d.bmwMap ? signsCam.mapCurrent(camState, now, d.camera) : 0;
 
-    const preferPhone = d.source === 'vietmap' || d.source === 'vietmap_only';
-    const source = preferPhone
-        ? (vmhudLimit ? 'vmhud' : phoneLimit ? 'phone' : camLimit ? 'camera' : onScreen ? 'screen' : mapLimit ? 'bmwmap' : placing ? 'preview' : null)
-        : (camLimit ? 'camera' : vmhudLimit ? 'vmhud' : phoneLimit ? 'phone' : onScreen ? 'screen' : mapLimit ? 'bmwmap' : placing ? 'preview' : null);
-    const limit = preferPhone
-        ? (vmhudLimit || phoneLimit || camLimit || onScreen || mapLimit || (placing ? PREVIEW_LIMIT : null))
-        : (camLimit || vmhudLimit || phoneLimit || onScreen || mapLimit || (placing ? PREVIEW_LIMIT : null));
+    const preferVmHud = d.source === 'vietmap' || d.source === 'vietmap_only';
+    const source = preferVmHud
+        ? (vmhudLimit ? 'vmhud' : camLimit ? 'camera' : mapLimit ? 'bmwmap' : placing ? 'preview' : null)
+        : (camLimit ? 'camera' : vmhudLimit ? 'vmhud' : mapLimit ? 'bmwmap' : placing ? 'preview' : null);
+    const limit = preferVmHud
+        ? (vmhudLimit || camLimit || mapLimit || (placing ? PREVIEW_LIMIT : null))
+        : (camLimit || vmhudLimit || mapLimit || (placing ? PREVIEW_LIMIT : null));
     const symbol = limit || (d.on && d.empty !== 'hide' && !placing ? '---' : null);
     const g = geometry(d, woc);
     const wantMap = d.on && d.show !== 'hud', wantHud = d.on && d.show !== 'cluster';
@@ -1116,46 +872,15 @@ function decideSigns(ctrl, nativeState, nativeFresh, isVmcGrabbing, now) {
     else if (!renderer.installed) why = 'cluster-render is not installed';
     else if (limit && !woc.known && !frontCamShown) why = 'Waze on cluster is not installed';
     else if (limit && !(wantMap && clusterSurface) && !(wantHud && woc.hud)) why = 'Waze on cluster shows no map there';
-    else if (reading && !limit) why = screen.error ? 'the centre screen cannot be read' : 'no sign on the centre screen';
-    else if (!limit && d.phone === false) why = 'no sign on this road';
-    else if (!limit && !phone.at && !vmhud.at) why = d.bmwMap && camState.map.ready ? 'no sign on this road' : 'no phone yet';
-    else if (!limit && !phoneFresh && !vmhudFresh) why = d.bmwMap && camState.map.ready ? 'no sign on this road' : 'the phone stopped sending';
+    else if (!limit && !vmhudAllowed) why = 'no sign on this road';
+    else if (!limit && (!vmhud.at || !vmhud.connected)) why = d.bmwMap && camState.map.ready ? 'no sign on this road' : 'no hud yet';
+    else if (!limit && !vmhudFresh) why = d.bmwMap && camState.map.ready ? 'no sign on this road' : 'the hud stopped sending';
     else if (!limit) why = 'no sign in VietMap';
 
     return {
-        d, woc, frontCamShown, frontTarget, placing, reading, speed: spd, over, source, limit, symbol, map, panel, hud, why,
+        d, woc, frontCamShown, frontTarget, placing, speed: spd, over, source, limit, symbol, map, panel, hud, why,
         alert, mapAlert, hudAlert,
     };
-}
-
-let udpSock = null;
-function listenUdp(onPacket) {
-    udpSock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-    udpSock.on('error', (e) => log('udp: ' + e.message));
-    udpSock.on('message', (buf, rinfo) => {
-        if (!allowedSender(rinfo.address)) { phone.ignored++; return; }
-        const p = parsePacket(buf);
-        if (!p) { phone.bad++; return; }
-        const now = Date.now();
-        if (!paired(p, rinfo.address, now)) {
-            const s = pair.strikes[rinfo.address];
-            if (!s || s.n <= STRIKES) {
-                udpSock.send(Buffer.from(JSON.stringify({ t: 'vms-ack', v: 1, seq: p.seq, car: VERSION, paired: false, why: 'wrong code' })), rinfo.port, rinfo.address, () => {});
-            }
-            if (onPacket) onPacket();
-            return;
-        }
-        if (phone.from !== rinfo.address) log('phone: ' + rinfo.address + ':' + rinfo.port + (p.ver ? ' (' + p.ver + ')' : ''));
-        if (phone.limit !== p.limit) log('sign: ' + (p.limit || 'none') + (p.test ? ' (test)' : ''));
-        const ver = p.ver || (phone.from === rinfo.address ? phone.ver : null);
-        Object.assign(phone, { from: rinfo.address, at: now, seq: p.seq, limit: p.limit, next: p.next || null, hint: p.hint || null, test: p.test, ver });
-        phone.packets++;
-        if (onPacket) onPacket();
-        const ack = Buffer.from(JSON.stringify({ t: 'vms-ack', v: 1, seq: p.seq, car: VERSION, paired: true, shown: lastSignSummary.shown, why: lastSignSummary.why }));
-        udpSock.send(ack, rinfo.port, rinfo.address, () => {});
-    });
-    udpSock.bind(CFG.port, '0.0.0.0');
-    return udpSock;
 }
 
 function ensureCompatSymlink() {
@@ -1197,8 +922,6 @@ function run() {
         onNav: () => { try { coordinate(Date.now()); } catch (e) {} },
     }) : null;
 
-    if (CFG.pairing) pairCode();
-
     function sendSidecam(line) {
         if (!child) return false;
         try { child.stdin.write(line + '\n'); return true; } catch (e) { return false; }
@@ -1223,13 +946,8 @@ function run() {
                     let j = null;
                     try { j = JSON.parse(line); } catch (e) { continue; }
                     if (!j || typeof j !== 'object') continue;
-                    if (j.cmd === 'pair-new') {
-                        const t = Date.now();
-                        if (t - pair.newAt > 3000) { pair.newAt = t; setCode(newCode(), 'asked over socket'); pairToApp(t); }
-                    } else {
-                        liveControl = j;
-                        liveControlDir = APP_RUN();
-                    }
+                    liveControl = j;
+                    liveControlDir = APP_RUN();
                     try { coordinate(Date.now()); } catch (e) { log('ctl tick: ' + e.message); }
                 }
             });
@@ -1315,12 +1033,10 @@ function run() {
     let lastWriteAt = 0, lastStatusKey = '';
 
     function coordinate(now) {
-        if (now - fw.checkedAt >= CFG.ruleMs) ensureRules(now);
         if (!cr) startRenderer();
         const app = findApp(now);
         ensureAppRunDir(now, (owner) => openControlSocket(owner));
         if (appRun.dir && !ctlServer) openControlSocket({ uid: appRun.uid, gid: appRun.gid });
-        pairToApp(now);
         checkAnhOnDemand(now);
 
         const ctrl = readControlState(app, now);
@@ -1350,7 +1066,7 @@ function run() {
 
         const vmc = mirror.update(ctrl.vmcDesired.on, ctrl.vmcDesired.view, now);
         const nativeFresh = !!(child && native && now - nativeAt < 3000);
-        const s = decideSigns(ctrl, nativeFresh ? native : null, nativeFresh, mirror.isGrabbing(), now);
+        const s = decideSigns(ctrl, nativeFresh ? native : null, nativeFresh, now);
         if (CFG.camera) manageProbe(s.d.probe, now);
         applyLayers({ symbol: s.symbol, map: s.map, panel: s.panel, hud: s.hud, warn: s.over, mapAlert: s.mapAlert, hudAlert: s.hudAlert });
 
@@ -1361,7 +1077,7 @@ function run() {
 
         const statusKey = JSON.stringify([
             sentView, fps, nativeFresh ? native.shown : 0, nativeFresh ? native.layer : '', nativeFresh ? native.aux_shown : 0,
-            lastSignSummary, s.over, s.source, phone.from, phone.packets, vmhud.connected, vmhud.limit, s.hudAlert.metres, s.mapAlert.visible, s.hudAlert.visible, vmhud.bleState, vmhud.bleDetail, vmhud.usbDev,
+            lastSignSummary, s.over, s.source, vmhud.connected, vmhud.limit, s.hudAlert.metres, s.mapAlert.visible, s.hudAlert.visible, vmhud.bleState, vmhud.bleDetail, vmhud.usbDev,
             vmc.on, vmc.running, vmc.error, navInfo.state, navInfo.last,
         ]);
         if (statusKey !== lastStatusKey || now - lastWriteAt >= 950) {
@@ -1385,14 +1101,7 @@ function run() {
             snap: lastSnap,
             nav: navInfo,
             vmc,
-            // Speed-limit sign fields (100% compatible with vietmap-signs & Bimmer AI co-pilot)
             settings: s.d,
-            port: CFG.port,
-            phone: {
-                from: phone.from, at: phone.at ? new Date(phone.at).toISOString() : null, ago_ms: phone.at ? now - phone.at : null,
-                seq: phone.seq, limit: phone.limit, next: phone.next || null, hint: phone.hint || null, test: phone.test,
-                app: phone.ver, packets: phone.packets, ignored: phone.ignored, bad: phone.bad,
-            },
             vmhud: {
                 transport: vmhud.transport,
                 connected: vmhud.connected,
@@ -1430,12 +1139,10 @@ function run() {
                 installed: renderer.installed, connected: renderer.connected, backend: renderer.backend, error: renderer.error,
                 layers: renderer.layers, targets: renderer.targets,
             },
-            firewall: { present: fw.present, rules: fw.rules, error: fw.error },
             source: s.source,
             speed: s.speed,
             over: s.over,
             speed_own: ownSpeed(now) !== null,
-            pairing: { on: CFG.pairing, code: CFG.pairing ? pairCode() : null, refused: pair.refused, from: pair.from, ago_ms: pair.at ? now - pair.at : null, error: pair.error },
             probe: { on: s.d.probe, running: !!probe.child, bytes: (() => { try { return fs.statSync(probeLog()).size; } catch (e) { return 0; } })() },
             camera: {
                 on: s.d.camera, ready: camState.ready, error: camState.error, up: camState.up, limit: camState.limit, low: camState.low || 0,
@@ -1447,10 +1154,6 @@ function run() {
                 limit: signsCam.mapCurrent(camState, now, s.d.camera), read: camState.map.limit, low: camState.map.low || 0,
                 unit: camState.map.unit, match: camState.map.match, next: camState.map.next, next_limit: camState.map.nextLimit || 0,
                 ago_ms: camState.map.at ? now - camState.map.at : null, events: camState.map.events, periodic: camState.map.periodic,
-            },
-            screen: {
-                on: s.d.screen, reading: s.reading, limit: screen.limit, at: screen.at ? new Date(screen.at).toISOString() : null,
-                shots: screen.shots, ms: screen.ms, decode_ms: screen.decodeMs, rings: screen.rings, error: screen.error, geometry: screen.geometry || 'full',
             },
         };
         try { writeAtomic(STATUS_FILE(), JSON.stringify(st) + '\n', 0o644); } catch (e) {}
@@ -1518,16 +1221,17 @@ function run() {
                    phone stopped sending (app closed, phone out of range) must not stay on the cluster. */
                 const age = Number(msg.camAgeMs);
                 const stale = msg.camAgeMs !== undefined && (!Number.isFinite(age) || age < 0 || age > VMHUD_SIGN_STALE_MS);
-                const lim = stale ? NaN : Number(msg.limit);
+                const connected = msg.connected !== false;
+                const lim = (!connected || stale) ? NaN : Number(msg.limit);
                 vmhud.at = now;
                 vmhud.transport = 'usb';
-                vmhud.connected = msg.connected !== false;
+                vmhud.connected = connected;
                 vmhud.model = typeof msg.model === 'string' ? msg.model.slice(0, 20) : (vmhud.model || 'H1N');
                 vmhud.limit = Number.isInteger(lim) && lim >= 5 && lim <= 199 ? lim : null;
                 /* bridge v2: the tuples as VietMap sent them; the sign is the type-0 one, anything else near is a camera */
                 const split = vmHud.splitCams(msg.cams);
                 const prevAlert = vmhud.alert;
-                if (split.known && !stale && vmhud.connected) {
+                if (split.known && !stale && connected) {
                     if (split.limit) vmhud.limit = split.limit;
                     vmhud.alert = split.alert;
                 } else {
@@ -1536,7 +1240,7 @@ function run() {
                 if ((prevAlert ? prevAlert.type : null) !== (vmhud.alert ? vmhud.alert.type : null)) {
                     log('vm-hud (usb): camera ' + (vmhud.alert ? 'type ' + vmhud.alert.type + ' in ' + vmhud.alert.dist + ' m' + (vmhud.alert.speed ? ', ' + vmhud.alert.speed + ' km/h' : '') : 'passed'));
                 }
-                const nxt = stale ? NaN : Number(msg.next);
+                const nxt = (!connected || stale) ? NaN : Number(msg.next);
                 vmhud.next = Number.isInteger(nxt) && nxt >= 5 && nxt <= 199 ? nxt : null;
                 vmhud.camDist = Number.isFinite(Number(msg.dist)) ? Number(msg.dist) : null;
                 vmhud.camType = Number.isFinite(Number(msg.camType)) ? Number(msg.camType) : null;
@@ -1547,7 +1251,6 @@ function run() {
         });
     }
 
-    listenUdp(() => { try { coordinate(Date.now()); } catch (e) { log('udp tick: ' + e.message); } });
     startSidecam();
     const timer = setInterval(() => { try { coordinate(Date.now()); } catch (e) { log('tick: ' + e.message); } }, CFG.pollMs);
     coordinate(Date.now());
@@ -1567,8 +1270,6 @@ function run() {
         if (ctlServer) { try { ctlServer.close(); } catch (e) {} }
         if (child) { try { child.stdin.end(); } catch (e) {} }
         if (cr) { try { cr.close(); } catch (e) {} }
-        if (udpSock) { try { udpSock.close(); } catch (e) {} }
-        try { removeRules(); } catch (e) {}
         try { fs.unlinkSync(STATUS_FILE()); } catch (e) {}
         setTimeout(() => process.exit(0), 250);
     };
@@ -1578,11 +1279,9 @@ function run() {
 }
 
 function deactivate() {
-    let rules = 0;
-    try { rules = removeRules(); } catch (e) {}
     const mirror = wocMirror.createMirror({ run: CFG.run, systemctl: CFG.systemctl, wocDir: CFG.wocDir });
     const hadWoc = mirror.deactivate();
-    process.stdout.write(JSON.stringify({ status: 'deactivated (rules=' + rules + ', woc=' + hadWoc + ')' }) + '\n');
+    process.stdout.write(JSON.stringify({ status: 'deactivated (woc=' + hadWoc + ')' }) + '\n');
 }
 
 if (require.main === module) {
@@ -1602,8 +1301,7 @@ if (require.main === module) {
 
 module.exports = {
     VERSION, CFG, SIZES, BLINK, drawSign, drawAlert, alertMetres, configLine, auxLine, arLine, geometry, wocStatus,
-    parsePacket, allowedSender, paired, pairCode, setCode, pair, phone, vmhud, decideSigns, camState,
-    ensureRules, removeRules, ourRules, listenUdp, readControlState, run, deactivate,
+    vmhud, decideSigns, camState, readControlState, run, deactivate,
     _reset: () => {
         appCache = null; appScanAt = 0; anhCache = null; anhScanAt = 0;
         appRun.dir = null; appRun.checkedAt = 0; appRun.proc = null; appRun.procAt = 0;

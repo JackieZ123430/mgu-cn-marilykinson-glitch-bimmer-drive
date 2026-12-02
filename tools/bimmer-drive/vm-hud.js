@@ -461,7 +461,7 @@ function createSerialBridge(opts) {
                 if (!line || line[0] !== '{') continue;
                 let msg = null;
                 try { msg = JSON.parse(line); } catch (e) { continue; }
-                if (msg && (msg.t === 'vmhud' || msg.t === 'vms')) {
+                if (msg && msg.t === 'vmhud') {
                     onJson(msg, devPath);
                 } else if (msg && msg.t === 'raw' && onRaw) {
                     try { onRaw(msg, devPath); } catch (e) {}

@@ -1,19 +1,18 @@
 'use strict';
 /**
- * bimmer_drive_test.js - Comprehensive Unit & Integration Test Suite for Bimmer Drive v1.0.1.
+ * bimmer_drive_test.js - Comprehensive Unit & Integration Test Suite for Bimmer Drive v1.2.0.
  *
  * Verifies:
  *   1. Turn-signal decoding, string/numeric OFF variants, comfort-tap ceiling, distance cap, reverse release & speed hysteresis.
  *   2. Streamlined 5-row grouped `Cài đặt` menu (`apps/bimmer_drive/app.json` + `kit/runtime/sheet.js`), conditional `"when"` filtering,
  *      hidden tab-managed settings persistence, and `signPosReset` (`null`/`undefined`) safety.
  *   3. Unified SOME/IP signs & navigation parsers (`signs-cam.js`: 5 km/h garage filter, BMW map classes, KAFAS hold) + `signSource` priority modes
- *      (`auto`, `vietmap`, `vietmap_only`, `bmw_only`).
+ *      (`auto`, `vietmap`, `vietmap_only`, `bmw_only`) with VietMap HUD (USB/BLE) and camera alerts.
  *   4. Vietnam P.127 & OEM BMW `---` 3-dash sign pixel rendering (`drawSign`) + `MGU Studio` smooth on-demand `waking` UI state.
  *   5. Live `bimmer-drive.js` coordinator: Unix `ctl.sock` `<1ms` IPC, `mgu-sidecam` supervision, front-cam `map`/`panel` sign layer handoff,
- *      leftover `/run/vietmap-signs` directory replacement with symlink, UDP `8471` `vmsign` phone pairing & acks, and `MGU Studio` `wake.json` wakeup + auto-sleep.
+ *      leftover `/run/vietmap-signs` directory replacement with symlink, manifest file integrity, and `MGU Studio` `wake.json` wakeup + auto-sleep.
  */
 const assert = require('assert');
-const dgram = require('dgram');
 const fs = require('fs');
 const net = require('net');
 const os = require('os');
@@ -177,10 +176,26 @@ function ok(cond, msg) {
     const picked = SC.pick(camEvt, 10);
     ok(picked && picked.limit === 70, 'KAFAS picks passenger car speed limit 70 over truck 50');
 
+    // Verify 300 m KAFAS camera sign hold distance (DEFAULT_HOLD_KM === 0.3)
+    ok(SC.DEFAULT_HOLD_KM === 0.3, 'DEFAULT_HOLD_KM is 0.3 (300 m)');
+    {
+        const stHold = SC.createState();
+        const tH = Date.now();
+        SC.onEvent(stHold, {
+            eventDataQualifier: 'EVENT_DATA_AVAILABLE',
+            trafficSignRecognition: { numberSigns: 1, speedLimitUnit: 'KM_H' },
+            trafficSign: [{ type: 'SPEED_LIMIT', value: 60, firstSupplementalType: 'NONE' }],
+        }, tH);
+        stHold.km = 0.25;
+        ok(SC.current(stHold, tH + 5000) === 60, 'KAFAS sign is held at 0.25 km (< 300 m)');
+        stHold.km = 0.30;
+        ok(SC.current(stHold, tH + 6000) === 0, 'KAFAS sign drops at 0.30 km (300 m)');
+    }
+
     const rbt = SC.maneuver({ roundabout: { exitNumber: 2, formattedDistance: { rawDistance: 120 }, description: { elements: [{ text: 'Võ Nguyên Giáp' }] } } }, {});
     ok(rbt.kind === 'roundabout' && rbt.exit === 2 && rbt.meters === 120 && rbt.street === 'Võ Nguyên Giáp', 'roundabout exit & street parsed');
 
-    // Test signSource priority modes in decideSigns (`auto` vs `vietmap` vs `vietmap_only` vs `bmw_only`)
+    // Test signSource priority modes in decideSigns (`auto` vs `vietmap` vs `vietmap_only` vs `bmw_only`) using vmhud vs BMW KAFAS
     const BD = require('../tools/bimmer-drive/bimmer-drive');
     const now = Date.now();
     SC.onEvent(BD.camState, {
@@ -188,62 +203,98 @@ function ok(cond, msg) {
         trafficSignRecognition: { numberSigns: 1, speedLimitUnit: 'KM_H' },
         trafficSign: [{ type: 'SPEED_LIMIT', value: 70, firstSupplementalType: 'NONE' }],
     }, now);
-    Object.assign(BD.phone, { from: '172.16.222.50', at: now, limit: 50 });
+    Object.assign(BD.vmhud, { transport: 'usb', connected: true, model: 'H1N', at: now, limit: 50, next: 60, hint: 'Camera giám sát', usbDev: '/dev/ttyACM1' });
 
     const mkCtrl = (source) => ({
         pvFresh: false, pvDrag: null, appSpeed: 40,
         signDesired: {
             on: true, show: 'both', side: 'right', hudSide: 'left', size: 'medium',
-            source, phone: source !== 'bmw_only', camera: source !== 'vietmap_only', bmwMap: source !== 'vietmap_only',
-            screen: false, empty: 'dashes', frontcam: true, minLimit: 10, warn: 5, mapPos: null, hudPos: null,
+            source, vmhud: source !== 'bmw_only', camera: source !== 'vietmap_only', bmwMap: source !== 'vietmap_only',
+            empty: 'dashes', frontcam: true, minLimit: 10, warn: 5, mapPos: null, hudPos: null,
         },
     });
-    const dAuto = BD.decideSigns(mkCtrl('auto'), null, false, false, now);
-    ok(dAuto.limit === 70 && dAuto.source === 'camera', 'signSource=auto prioritizes BMW KAFAS camera (70) over phone (50)');
+    const dAuto = BD.decideSigns(mkCtrl('auto'), null, false, now);
+    ok(dAuto.limit === 70 && dAuto.source === 'camera', 'signSource=auto prioritizes BMW KAFAS camera (70) over vmhud (50)');
 
-    const dVm = BD.decideSigns(mkCtrl('vietmap'), null, false, false, now);
-    ok(dVm.limit === 50 && dVm.source === 'phone', 'signSource=vietmap prioritizes VietMap phone (50) over BMW KAFAS camera (70)');
+    BD.camState.limit = 0;
+    const dAutoFallback = BD.decideSigns(mkCtrl('auto'), null, false, now);
+    ok(dAutoFallback.limit === 50 && dAutoFallback.source === 'vmhud', 'signSource=auto falls back to vmhud (50) when KAFAS camera absent');
 
-    // When phone goes stale in signSource=vietmap, it seamlessly falls back to BMW KAFAS camera (70)!
-    BD.phone.at = now - 20000;
-    const dVmFallback = BD.decideSigns(mkCtrl('vietmap'), null, false, false, now);
-    ok(dVmFallback.limit === 70 && dVmFallback.source === 'camera', 'signSource=vietmap falls back to BMW camera (70) when phone disconnects');
+    SC.onEvent(BD.camState, {
+        eventDataQualifier: 'EVENT_DATA_AVAILABLE',
+        trafficSignRecognition: { numberSigns: 1, speedLimitUnit: 'KM_H' },
+        trafficSign: [{ type: 'SPEED_LIMIT', value: 70, firstSupplementalType: 'NONE' }],
+    }, now);
 
-    // In vietmap_only, stale phone falls back to --- (ignores BMW camera)
-    const dVmOnly = BD.decideSigns(mkCtrl('vietmap_only'), null, false, false, now);
-    ok(dVmOnly.limit === null && dVmOnly.symbol === '---', 'signSource=vietmap_only shows --- when phone has no sign');
+    const dVm = BD.decideSigns(mkCtrl('vietmap'), null, false, now);
+    ok(dVm.limit === 50 && dVm.source === 'vmhud', 'signSource=vietmap prioritizes VietMap HUD (50) over BMW KAFAS camera (70)');
 
-    // In bmw_only, connected phone is ignored in favor of BMW camera
-    BD.phone.at = now;
-    const dBmwOnly = BD.decideSigns(mkCtrl('bmw_only'), null, false, false, now);
-    ok(dBmwOnly.limit === 70 && dBmwOnly.source === 'camera', 'signSource=bmw_only ignores phone and uses BMW camera');
+    // When vmhud goes stale in signSource=vietmap, it seamlessly falls back to BMW KAFAS camera (70)!
+    BD.vmhud.at = now - 120000;
+    const dVmFallback = BD.decideSigns(mkCtrl('vietmap'), null, false, now);
+    ok(dVmFallback.limit === 70 && dVmFallback.source === 'camera', 'signSource=vietmap falls back to BMW camera (70) when vmhud disconnects/stales');
+
+    // In vietmap_only, stale vmhud falls back to --- (ignores BMW camera)
+    const dVmOnly = BD.decideSigns(mkCtrl('vietmap_only'), null, false, now);
+    ok(dVmOnly.limit === null && dVmOnly.symbol === '---', 'signSource=vietmap_only shows --- when vmhud is stale');
+
+    // Disconnected bridge produces no limit and clears symbol when empty=hide
+    BD.vmhud.connected = false;
+    BD.vmhud.limit = null;
+    const dHudDisconn = BD.decideSigns(mkCtrl('vietmap_only'), null, false, now);
+    ok(dHudDisconn.limit === null && dHudDisconn.symbol === '---', 'disconnected vmhud shows --- when vietmap_only');
+
+    // In bmw_only, connected vmhud (both limit and alert) is ignored in favor of BMW camera
+    Object.assign(BD.vmhud, { transport: 'usb', connected: true, at: now, limit: 50, alert: { type: 1, dist: 200, speed: null } });
+    const dBmwOnly = BD.decideSigns(mkCtrl('bmw_only'), null, false, now);
+    ok(dBmwOnly.limit === 70 && dBmwOnly.source === 'camera' && dBmwOnly.alert === null && dBmwOnly.mapAlert.visible === false,
+        'signSource=bmw_only ignores vmhud limit and alert, using BMW camera only');
 
     // Reset shared state before integration test
     BD.camState.limit = 0;
-    BD.phone.at = 0;
-    BD.phone.limit = null;
 
     // Test vmhud priority in decideSigns & signReport/ui rendering
-    Object.assign(BD.vmhud, { transport: 'ble', connected: true, model: 'H1N', at: now, limit: 80, next: 60, hint: 'Khu dân cư', bleState: 'advertising', bleAdapter: 'hci0' });
-    Object.assign(BD.phone, { from: '172.16.222.50', at: now, limit: 50 });
-    const dVmHud = BD.decideSigns(mkCtrl('vietmap'), null, false, false, now);
-    ok(dVmHud.limit === 80 && dVmHud.source === 'vmhud', 'signSource=vietmap prioritizes VietMap HUD BLE (80) over UDP phone (50)');
+    Object.assign(BD.vmhud, { transport: 'ble', connected: true, model: 'H1N', at: now, limit: 80, next: 60, hint: 'Camera giám sát', alert: null, bleState: 'advertising', bleAdapter: 'hci0' });
+    const dVmHud = BD.decideSigns(mkCtrl('vietmap'), null, false, now);
+    ok(dVmHud.limit === 80 && dVmHud.source === 'vmhud', 'signSource=vietmap uses VietMap HUD BLE (80)');
     const repVm = L.signReport({
         limit: 80, symbol: 80, source: 'vmhud', shown: ['map'],
-        vmhud: { transport: 'ble', connected: true, model: 'H1N', at: now, ago_ms: 100, limit: 80, next: 60, hint: 'Khu dân cư', bleState: 'advertising', bleAdapter: 'hci0' },
-        phone: {}, pairing: {}, camera: {}, bmwmap: {}, renderer: { installed: true }, vmc: {},
+        vmhud: { transport: 'ble', connected: true, model: 'H1N', at: now, ago_ms: 100, limit: 80, next: 60, hint: 'Camera giám sát', bleState: 'advertising', bleAdapter: 'hci0' },
+        camera: {}, bmwmap: {}, renderer: { installed: true }, vmc: {},
     }, { signMode: 'on', signEmpty: 'dashes', signSource: 'vietmap' });
-    ok(repVm.vmhudLimit === 80 && repVm.lines.some((l) => l.text.indexOf('VietMap HUD (BLE): đã nối H1N') >= 0),
-        'signReport renders VietMap HUD BLE live connection line and next-limit alert');
+    ok(repVm.vmhudLimit === 80 && repVm.hud && repVm.hud.connected === true && repVm.hud.next === 60
+        && repVm.lines.some((l) => l.text.indexOf('VietMap HUD (BLE): đã nối H1N') >= 0),
+        'signReport renders VietMap HUD BLE live connection line, next-limit alert, and hud card state');
+
+    // Test signReport USB plugged waiting, BLE fallback, bmw_only, and null status
+    const repUsbWait = L.signReport({
+        vmhud: { connected: false, usbDev: '/dev/ttyACM1', bleState: 'no_bluez', bleDetail: 'ServiceUnknown · hci:hci0' },
+        camera: {}, bmwmap: {}, shown: [], vmc: {},
+    }, { signMode: 'on', signEmpty: 'dashes', signSource: 'vietmap' });
+    ok(repUsbWait.hud && repUsbWait.hud.usbName === 'ttyACM1' && repUsbWait.hud.connected === false
+        && repUsbWait.lines.some((l) => l.text.indexOf('VietMap HUD (USB): đã nhận ttyACM1') >= 0),
+        'signReport reports USB device waiting for VietMap Live');
+
+    const repBmwOnly = L.signReport({
+        vmhud: { connected: true, transport: 'usb', limit: 50, usbDev: '/dev/ttyACM1' },
+        camera: {}, bmwmap: {}, shown: [], vmc: {},
+    }, { signMode: 'on', signEmpty: 'dashes', signSource: 'bmw_only' });
+    ok(repBmwOnly.hud && repBmwOnly.hud.disabled === true
+        && repBmwOnly.lines.some((l) => l.text.indexOf('VietMap HUD: đang chọn chỉ dùng nguyên bản BMW') >= 0),
+        'signReport reports disabled HUD when signSource=bmw_only');
+
+    const repNull = L.signReport(null, { signMode: 'on' });
+    ok(repNull.hud === null && repNull.vmhudLimit === null && repNull.lines[0].text.indexOf('chưa chạy') >= 0,
+        'signReport handles null status cleanly with hud=null');
 
     // Camera ahead from the USB bridge: alert layers beside the sign
     Object.assign(BD.vmhud, { transport: 'usb', connected: true, model: 'H1N', at: now, limit: 50, alert: { type: 1, dist: 347, speed: 60 } });
-    const dAl = BD.decideSigns(mkCtrl('vietmap'), null, false, false, now);
+    const dAl = BD.decideSigns(mkCtrl('vietmap'), null, false, now);
     ok(dAl.alert && dAl.hudAlert.metres === 350 && dAl.mapAlert.metres === null
         && Math.abs(dAl.mapAlert.x - dAl.map.x) >= dAl.map.size && Math.abs(dAl.hudAlert.x - dAl.hud.x) >= dAl.hud.size && dAl.mapAlert.y === dAl.map.y,
         'decideSigns puts the camera alert beside the sign (metres on the HUD only)');
     BD.vmhud.alert = null;
-    ok(BD.decideSigns(mkCtrl('vietmap'), null, false, false, now).hudAlert.visible === false, 'no camera ahead: no alert layer');
+    ok(BD.decideSigns(mkCtrl('vietmap'), null, false, now).hudAlert.visible === false, 'no camera ahead: no alert layer');
     BD._reset();
 }
 
@@ -307,17 +358,32 @@ function ok(cond, msg) {
         UI.draw(cv, G, theme, {
             page, posMode: page === 2 ? 'sign' : 'cam', edit: 'left', signEditing: 'map',
             enabled: true, round: true, gauge: true, front: 'theo AR', signOn: true, signEmpty: 'dashes',
-            signLimit: 60, signDashes: false, pairCode: '482915',
+            signLimit: 60, signDashes: false,
             signMap: { x: 760, y: 36, size: 128, w: 1088, h: 480, placed: false },
             signHud: { x: 88, y: 98, size: 80, w: 800, h: 480, placed: false },
             discs: { left: { x: 220, y: 240, w: 320, h: 320 }, right: { x: 1380, y: 240, w: 320, h: 320 } },
             rows: [{ label: 'Xi nhan', text: 'Tắt', kind: 'dim' }],
-            signReport: { limit: 60, source: 'phone', lines: [{ text: 'Điện thoại: 60', kind: 'go' }], note: 'Đang hiện' },
+            signReport: {
+                limit: 60, source: 'vmhud',
+                hud: { connected: true, transport: 'usb', model: 'H1N', usbName: 'ttyACM1', alert: { type: 1, dist: 350 }, hint: 'Camera giám sát' },
+                lines: [{ text: 'VietMap HUD (USB): đã nối H1N', kind: 'go' }], note: 'Đang hiện',
+            },
             calCam: 'front', calRows: [{ key: 'calH', label: 'Độ cao', text: '70 cm' }],
             navRows: [{ label: 'Nguồn', text: 'Apple CarPlay', kind: 'go' }],
         }, {});
         ok(cv.w === UI.W && cv.h === UI.H, 'UI tab ' + page + ' renders cleanly');
     }
+
+    // Tab 1 HUD card variants: waiting USB, disconnected, and null helper state
+    [
+        { limit: null, source: null, hud: { connected: false, usbName: 'ttyACM1', bleState: 'no_bluez' }, lines: [], note: '' },
+        { limit: null, source: null, hud: { connected: false, usbName: null, bleState: 'off' }, lines: [], note: '' },
+        { limit: null, source: null, hud: null, lines: [{ text: 'Trợ thủ bimmer-drive chưa chạy', kind: 'warn' }], note: '' },
+    ].forEach((sr, idx) => {
+        const cv = new Recorder(UI.W, UI.H);
+        UI.draw(cv, G, theme, { page: 1, signOn: true, signEmpty: 'dashes', signReport: sr }, {});
+        ok(cv.w === UI.W && cv.h === UI.H, 'UI tab 1 HUD card variant ' + idx + ' renders cleanly');
+    });
 
     // MGU Studio smooth on-demand waking & starting states + Orphan/Vault recovery tests
     const cvAnh = new Recorder(AnhUI.W, AnhUI.H);
@@ -344,7 +410,7 @@ function ok(cond, msg) {
     ok(WOC.envLine('zoom1').indexOf('1600x600:308,60,1088,480') >= 0, 'WOC mirror crop line matches zoom1');
 }
 
-/* ---- 5. Live Coordinator + Socket IPC + UDP 8471 + MGU Studio On-Demand Integration ---- */
+/* ---- 5. Live Coordinator + Socket IPC + MGU Studio On-Demand Integration ---- */
 async function runIntegration() {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bimmer-drive-test-'));
     const oapDir = path.join(tmp, 'oap');
@@ -365,7 +431,7 @@ async function runIntegration() {
     // Pre-populate leftover stale file in compatDir to verify ensureCompatSymlink replaces leftover directory cleanly
     fs.writeFileSync(path.join(compatDir, 'status.json'), '{}');
 
-    fs.writeFileSync(path.join(appRoot, 'source/javascript/kit/app-spec.json'), JSON.stringify({ id: 'bimmer_drive', version: '1.1.5' }));
+    fs.writeFileSync(path.join(appRoot, 'source/javascript/kit/app-spec.json'), JSON.stringify({ id: 'bimmer_drive', version: '1.2.0' }));
     fs.writeFileSync(path.join(anhRoot, 'source/javascript/kit/app-spec.json'), JSON.stringify({ id: 'anh_dai_dien', version: '1.0.3' }));
     fs.writeFileSync(path.join(wocRun, 'status.json'), JSON.stringify({ state: 'starting', reason: 'under an alert on the cluster', target: 'map', cluster: 1, hud: 1, hud_state: 'showing', hide_bmw_guidance: 1 }));
 
@@ -511,13 +577,10 @@ setInterval(() => {
     process.env.BD_ANH_RUN = anhRun;
     process.env.BD_SYSTEMCTL = fakeSystemctl;
     process.env.BD_CAMERA = '0';
-    process.env.BD_LOOPBACK = '1';
-    process.env.BD_PORT = String(port);
     process.env.BD_DBUS_SOCK = mockDbusSock;
     process.env.BD_VMHUD_DEV_DIR = mockDevDir;
     process.env.BD_VMHUD_SYS_TTY = path.join(tmp, 'sys-tty');
     process.env.BD_VMHUD_SYS_BT = mockSysBt;
-    process.env.BD_NFT = '/nonexistent-nft';
     process.env.BD_POLL_MS = '120';
 
     delete require.cache[require.resolve('../tools/bimmer-drive/bimmer-drive')];
@@ -528,13 +591,15 @@ setInterval(() => {
     await sleep(400);
 
     const st0 = JSON.parse(fs.readFileSync(path.join(runDir, 'status.json'), 'utf8'));
-    ok(st0.version === '1.1.5' && st0.shown.indexOf('map') >= 0, 'v1.1.5 coordinator renders map layer while waze-on-cluster is suspended');
+    ok(st0.version === '1.2.0' && st0.shown.indexOf('map') >= 0, 'v1.2.0 coordinator renders map layer while waze-on-cluster is suspended');
+    ok(st0.phone === undefined && st0.pairing === undefined && st0.port === undefined && st0.firewall === undefined && st0.screen === undefined,
+        'status.json omits obsolete phone, pairing, port, firewall, and screen fields');
     ok(selectedAdapter === '/org/bluez/hci1' && seenAliasWrites.length === 0, 'dbus-bluez-hud prefers secondary hci1 over hci0 and never renames Adapter1.Alias');
     const fullHudReply = Buffer.concat(seenNotifyChunks);
     ok(fullHudReply.toString('utf8').indexOf('MODEL:H1N,HW:1.0,FW:1.0,PROTOCOL:2.2.2') >= 0, 'dbus-bluez-hud emits chunked PropertiesChanged HUDInfo reply over D-Bus');
     ok(st0.vmhud && st0.vmhud.connected === true && st0.vmhud.bleState === 'advertising' && st0.vmhud.bleDetail === 'hci1 ok' && st0.vmhud.limit === 80 && st0.limit === 80 && st0.source === 'vmhud',
         'Live BlueZ GATT VietMap HUD connection updates cluster sign to 80 km/h with source=vmhud');
-    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.1.5', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
+    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.2.0', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
 
     // Test ESP32 USB Serial Bridge: must IGNORE BMW internal ttyACM0 (no allowlisted idVendor) and ACCEPT ESP32 VID 303a
     const mockSysTty = path.join(tmp, 'sys-tty');
@@ -609,25 +674,21 @@ setInterval(() => {
     sb2.stop();
     ok(rawSeen.length === 1 && rawSeen[0].hex === camA && jsonSeen.length === 1 && jsonSeen[0].limit === 50, 'serial bridge passes raw lines to onRaw next to vmhud JSON');
 
-    // Verify logic.signReport always displays VietMap HUD (BLE) line with bleDetail even if usbDev is set
+    // Verify logic.signReport shows USB waiting status and BLE diagnostics cleanly
     const rep = L.signReport({
         vmhud: { connected: false, bleState: 'no_bluez', bleDetail: 'ServiceUnknown · hci:hci0', usbDev: '/dev/ttyACM9' },
-        phone: {}, pairing: {}, camera: {}, bmwmap: {}, shown: [], vmc: {},
+        camera: {}, bmwmap: {}, shown: [], vmc: {},
     }, { signMode: 'on', signEmpty: 'dashes' });
-    ok(rep.lines.some((l) => l.text.indexOf('VietMap HUD (BLE):') === 0 && l.text.indexOf('ServiceUnknown · hci:hci0') >= 0),
-        'signReport always shows VietMap HUD (BLE) diagnostics alongside usbDev');
+    ok(rep.lines.some((l) => l.text.indexOf('VietMap HUD (USB): đã nhận ttyACM9') === 0),
+        'signReport shows USB waiting status when usbDev is present');
 
-    // Verify existing UDP 8471 compatibility remains intact alongside BLE HUD
-    const code = st0.pairing.code;
-    ok(/^\d{6}$/.test(code), '6-digit pairing code generated');
-    const ack = await new Promise((resolve, reject) => {
-        const u = dgram.createSocket('udp4');
-        u.on('message', (msg) => { u.close(); resolve(JSON.parse(msg.toString('utf8'))); });
-        u.on('error', reject);
-        const pkt = Buffer.from(JSON.stringify({ t: 'vms', v: 1, seq: 7, limit: 70, next: 60, hint: 'Khu dân cư', code }));
-        u.send(pkt, port, '127.0.0.1');
-    });
-    ok(ack.paired === true && ack.shown.indexOf('map') >= 0, 'UDP 8471 phone packet paired and acked immediately');
+    // Verify component.json files exist on disk and obsolete OCR files are removed
+    const comp = JSON.parse(fs.readFileSync(path.join(__dirname, '../tools/bimmer-drive/component.json'), 'utf8'));
+    const compFiles = comp.files.map((f) => f.path);
+    ok(comp.version === '1.2.0'
+        && compFiles.every((f) => fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f)))
+        && ['signread.js', 'jpeg.js', 'digit-templates.json'].every((f) => compFiles.indexOf(f) < 0 && !fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f))),
+        'component.json v1.2.0 lists only existing files and omits removed OCR files');
 
     const sockPath = path.join(runDir, 'app', 'ctl.sock');
     ok(fs.existsSync(sockPath), 'Unix control socket ctl.sock created');
@@ -667,6 +728,29 @@ setInterval(() => {
         ANH.start({ autoSleep: true, onSleep: (why) => resolve(why) });
     });
     ok(typeof sleptWhy === 'string' && sleptWhy.length > 0 && !fs.existsSync(path.join(anhRun, 'status.json')), 'anh-dai-dien cleanly sleeps to 0 MB RAM and removes status.json when idle');
+
+    // With renderer installed, verify why strings for stale and disconnected HUD
+    {
+        const tNow = Date.now();
+        const ctrlOnly = {
+            pvFresh: false, pvDrag: null, appSpeed: 40,
+            signDesired: {
+                on: true, show: 'both', side: 'right', hudSide: 'left', size: 'medium',
+                source: 'vietmap_only', vmhud: true, camera: false, bmwMap: false,
+                empty: 'dashes', frontcam: true, minLimit: 10, warn: 5, mapPos: null, hudPos: null,
+            },
+        };
+        BD.vmhud.connected = true;
+        BD.vmhud.limit = 80;
+        BD.vmhud.at = tNow - 120000;
+        const dStale = BD.decideSigns(ctrlOnly, null, false, tNow);
+        ok(dStale.limit === null && dStale.why === 'the hud stopped sending', 'stale connected vmhud reports "the hud stopped sending"');
+        BD.vmhud.connected = false;
+        BD.vmhud.limit = null;
+        const dOff = BD.decideSigns(ctrlOnly, null, false, tNow);
+        ok(dOff.limit === null && dOff.why === 'no hud yet', 'disconnected vmhud reports "no hud yet"');
+        BD._reset();
+    }
 
     svc.stop();
     dbusSrv.close();

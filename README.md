@@ -6,21 +6,22 @@ Kho ứng dụng thế hệ mới hợp nhất cụm hiển thị **Đồng hồ
 
 ## 1. Các thành phần trong kho (`mgu-repo.json`)
 
-### 1.1. `Camera & VietMap` (`bimmer_drive` + trợ thủ `bimmer-drive` `1.0.1`)
+### 1.1. `Camera & VietMap` (`bimmer_drive` + trợ thủ `bimmer-drive` `1.2.0`)
 Hợp nhất **3 ứng dụng & 3 dịch vụ chạy ngầm trước đây** (`Camera xi nhan` + `Biển báo VietMap` + `VietMap trên đồng hồ`) vào **1 ứng dụng giao diện 5 tab** và **1 dịch vụ gốc duy nhất**:
 
 * **Camera gương theo xi nhan & Camera trước AR dẫn đường:**
   * Tự hiện camera gương Trái / Phải ngay trong vòng đồng hồ tốc độ / vòng tua khi bật xi nhan (hỗ trợ gạt nhẹ 3 nháy, tự dịu viền ban đêm, nhả tức thì khi vào số lùi `R`, khóa khoảng cách an toàn chống kẹt xi nhan).
   * Tự hiện Camera trước khi chạy chậm (`< 30` / `< 60 km/h` có trễ chống nhấp nháy bản đồ) hoặc khi sắp tới ngã rẽ dẫn đường kèm **mũi tên AR & tên đường tiếng Việt** (tương thích Bản đồ BMW, Apple CarPlay, Android Auto).
   * Hỗ trợ hiện đồng thời cả Camera trước và Camera gương lúc bật xi nhan ở ngã tư.
-* **Biển báo tốc độ thông minh trên Đồng hồ, Camera trước & HUD:**
+* **Biển báo tốc độ & Cảnh báo camera thông minh trên Đồng hồ, Camera trước & HUD:**
+  * Nhận biển báo tốc độ và cảnh báo camera phía trước trực tiếp từ **VietMap Live** qua cầu nối USB giả lập HUD (`firmware/vm-hud-esp32`, hoặc BLE GATT khi xe hỗ trợ BlueZ), không cần mở bong bóng trên điện thoại hay đọc màn hình CarPlay.
   * Tuỳ chọn 4 chế độ nguồn thông minh trong **Cài đặt -> Biển báo tốc độ**:
-    1. **Tự động (mặc định):** Camera KAFAS BMW -> VietMap Live ĐT -> Bản đồ gốc BMW.
-    2. **Ưu tiên VietMap ĐT -> BMW:** Ưu tiên biển tốc độ khu dân cư từ VietMap Live trên điện thoại, tự chuyển về Camera & Bản đồ BMW khi không nối điện thoại.
-    3. **Chỉ VietMap từ điện thoại** hoặc **Chỉ nguyên bản BMW**.
+    1. **Tự động (mặc định):** Camera KAFAS BMW -> VietMap HUD -> Bản đồ gốc BMW.
+    2. **Ưu tiên VietMap HUD -> BMW:** Ưu tiên biển tốc độ khu dân cư từ VietMap Live (qua USB/BLE HUD), tự chuyển về Camera & Bản đồ BMW khi chưa nối HUD.
+    3. **Chỉ VietMap HUD** hoặc **Chỉ nguyên bản BMW**.
   * Tự lọc bỏ mã `1` (`5 km/h` trong hầm xe / đường nội bộ) trên cả KAFAS và Bản đồ BMW.
   * Khi đoạn đường chưa có biển giới hạn: hiện **biển `---` (3 gạch ngang)** chuẩn nguyên bản BMW (hoặc tuỳ chọn ẩn).
-  * Chớp sáng dịu nguyên bản khi xe chạy vượt quá giới hạn tốc độ.
+  * Chớp sáng dịu nguyên bản khi xe chạy vượt quá giới hạn tốc độ; hiện biểu tượng camera phía trước cạnh biển tốc độ trên đồng hồ và kèm số mét còn lại trên HUD.
 * **Chiếu màn hình giữa lên đồng hồ (`VietMap Android Auto`):**
   * Bật/tắt 1 chạm ngay trong tab **Biển báo & AA** để chiếu bản đồ màn hình giữa lên vùng bản đồ đồng hồ & HUD (`Toàn bản đồ`, `Phóng gần`, `Phóng sát`); khi tắt tốn **0% CPU** và trả lại bản đồ đồng hồ gốc của điện thoại.
 * **Mục `Cài đặt` tinh gọn chuẩn iDrive 7 (5 dòng duy nhất, không cần cuộn):**
@@ -52,4 +53,4 @@ Hợp nhất **3 ứng dụng & 3 dịch vụ chạy ngầm trước đây** (`C
    * `https://github.com/marilykinson-glitch/bimmer-drive`
 3. Cài đặt **`Camera & VietMap`** (trợ thủ `bimmer-drive` sẽ tự động cài kèm) và **`MGU Studio`** (nếu cần đổi ảnh xe / màn khởi động).
 4. Khởi động lại màn hình xe một lần sau khi cài để kích hoạt trọn vẹn.
-   * Điện thoại Android vẫn dùng nguyên app **`Trình hỗ trợ VietMap Live` (`VietMapSigns.apk`)**: vào tab **`Biển báo & AA`** trên màn hình xe để xem mã ghép đôi 6 số (nếu xe từng ghép đôi bản cũ sẽ tự giữ lại mã cũ).
+   * Để đọc biển tốc độ & cảnh báo camera từ VietMap Live trên điện thoại, cắm mạch ESP32 nạp firmware [`firmware/vm-hud-esp32`](./firmware/vm-hud-esp32/README.md) vào cổng USB dữ liệu của xe rồi mở **VietMap Live -> Kết nối HUD -> `vietmap_V3`**.

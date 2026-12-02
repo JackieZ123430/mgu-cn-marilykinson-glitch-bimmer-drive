@@ -2,14 +2,7 @@ dist/
 oap-sdk/
 native/build/
 node_modules/
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-*.apk
-*.jks
 .DS_Store
-*.idsig
 
 # firmware đã build (S3 gộp 16MB) - tự build theo firmware/vm-hud-esp32/README.md
 firmware/vm-hud-esp32/bin/

@@ -448,11 +448,9 @@ function signGeometry(status, s, target) {
 
 const SIGN_WHY_VI = {
     'off in the app': 'Đang tắt biển báo',
-    'no phone yet': 'Chưa kết nối điện thoại VietMap',
-    'the phone stopped sending': 'Điện thoại ngừng gửi dữ liệu',
+    'no hud yet': 'Chưa kết nối VietMap HUD',
+    'the hud stopped sending': 'VietMap HUD ngừng gửi dữ liệu',
     'no sign in VietMap': 'VietMap hiện không báo biển',
-    'no sign on the centre screen': 'Màn giữa không có biển',
-    'the centre screen cannot be read': 'Không đọc được màn giữa',
     'no sign on this road': 'Đoạn đường chưa có giới hạn tốc độ',
     'cluster-render is not installed': 'Chưa cài cluster-render trên MGU Store',
     'Waze on cluster is not installed': 'Cần cài Waze on cluster để hiện trên bản đồ',
@@ -465,35 +463,33 @@ function signReport(st, s) {
     const empty = (s && s.signEmpty) || 'dashes';
     if (!st) {
         return {
-            on, limit: null, dashes: false, symbol: null, phoneLimit: null, source: null, unpaired: false,
+            on, limit: null, dashes: false, symbol: null, vmhudLimit: null, source: null, hud: null,
             lines: [{ text: 'Trợ thủ bimmer-drive chưa chạy', kind: 'warn' }],
             note: 'Kiểm tra trợ thủ trong MGU Store', noteKind: 'warn',
         };
     }
-    const p = st.phone || {}, vh = st.vmhud || {}, pr = st.pairing || {}, c = st.camera || {}, bm = st.bmwmap || {};
-    const unpaired = !!(pr.on && pr.refused && pr.ago_ms !== null && pr.ago_ms < 10000 && !(p.at && p.ago_ms < pr.ago_ms));
-    const ago = (ms) => (ms === null || ms === undefined ? '' : ms < 2000 ? 'vừa xong' : Math.round(ms / 1000) + ' giây trước');
+    const vh = st.vmhud || {}, c = st.camera || {}, bm = st.bmwmap || {};
+    const srcMode = (s && s.signSource) || (st.settings && st.settings.source) || 'auto';
+    const usbName = vh.usbDev ? String(vh.usbDev).split('/').pop() : null;
+    const vhFresh = !!(vh.at && vh.ago_ms !== null && vh.ago_ms < (vh.connected ? 60000 : 15000));
 
-    const usbTag = (!vh.connected && vh.usbDev) ? (' · USB ' + String(vh.usbDev).split('/').pop()) : '';
-    if (vh.connected) {
+    if (srcMode === 'bmw_only') {
+        lines.push({ text: 'VietMap HUD: đang chọn chỉ dùng nguyên bản BMW', kind: 'dim' });
+    } else if (vh.connected) {
         const via = vh.transport === 'usb' ? 'USB' : 'BLE';
         lines.push({ text: 'VietMap HUD (' + via + '): đã nối ' + (vh.model || 'H1N') + (vh.limit ? ' · biển ' + vh.limit : '') + (vh.alert && vh.alert.dist ? ' · camera ' + vh.alert.dist + ' m' : ''), kind: 'go' });
+    } else if (usbName) {
+        lines.push({ text: 'VietMap HUD (USB): đã nhận ' + usbName + ' · chờ VietMap Live', kind: 'dim' });
     } else if (vh.bleState === 'advertising') {
-        lines.push({ text: 'VietMap HUD (BLE): đang phát vietmap_V3 trên ' + (vh.bleAdapter || 'hci0') + usbTag, kind: 'go' });
+        lines.push({ text: 'VietMap HUD (BLE): đang phát vietmap_V3 trên ' + (vh.bleAdapter || 'hci0'), kind: 'go' });
     } else if (vh.bleState === 'no_bluez' || vh.bleState === 'no_adapter') {
-        const det = vh.bleDetail ? ' (' + vh.bleDetail + ')' : '';
-        lines.push({ text: 'VietMap HUD (BLE): xe không mở BlueZ' + det + usbTag, kind: 'dim' });
+        const det = vh.bleDetail ? ' (BLE: ' + vh.bleDetail + ')' : '';
+        lines.push({ text: 'VietMap HUD: chưa cắm USB' + det, kind: 'dim' });
     } else if (vh.bleError || vh.bleDetail) {
-        lines.push({ text: 'VietMap HUD (BLE): ' + (vh.bleDetail || vh.bleError) + usbTag, kind: 'warn' });
+        lines.push({ text: 'VietMap HUD: chưa cắm USB (' + (vh.bleDetail || vh.bleError) + ')', kind: 'warn' });
     } else {
-        lines.push({ text: 'VietMap HUD (BLE): đang khởi tạo…' + usbTag, kind: 'dim' });
+        lines.push({ text: 'VietMap HUD: đang khởi tạo…', kind: 'dim' });
     }
-
-    const srcMode = (s && s.signSource) || (st.settings && st.settings.source) || 'auto';
-    if (srcMode === 'bmw_only') lines.push({ text: 'Điện thoại VietMap: đang chọn chỉ dùng nguyên bản BMW', kind: 'dim' });
-    else if (unpaired) lines.push({ text: 'Điện thoại ' + pr.from + ': sai mã ghép 6 số', kind: 'warn' });
-    else if (p.at) lines.push({ text: 'Điện thoại VietMap: ' + p.from + ' · ' + ago(p.ago_ms) + (p.limit ? ' · biển ' + p.limit : ''), kind: p.ago_ms < 5000 ? 'go' : 'warn' });
-    else lines.push({ text: 'Điện thoại VietMap: chưa kết nối', kind: (vh.connected || (bm.on && bm.ready)) ? 'dim' : 'warn' });
 
     if (c.on) {
         lines.push(c.error ? { text: 'Camera KAFAS BMW: ' + c.error, kind: 'warn' }
@@ -510,10 +506,8 @@ function signReport(st, s) {
                     : bm.low ? { text: 'Bản đồ BMW: bỏ mã ' + bm.cls + ' (' + bm.low + ' km/h hầm/nội bộ)', kind: 'dim' }
                         : { text: 'Bản đồ BMW: không có biển' + (bm.cls !== null && bm.cls !== undefined ? ' · mã ' + bm.cls : ''), kind: 'dim' });
     }
-    const vhFresh = !!(vh.at && vh.ago_ms !== null && vh.ago_ms < 15000);
-    const pFresh = !!(p.at && p.ago_ms !== null && p.ago_ms < 5000);
-    const nextVal = (vhFresh && vh.next) || (pFresh && p.next) || null;
-    const hintVal = (vhFresh && vh.hint) || (pFresh && p.hint) || null;
+    const nextVal = (vhFresh && vh.connected && vh.next) || null;
+    const hintVal = (vhFresh && vh.connected && vh.hint) || null;
     if (nextVal || hintVal) {
         const parts = [];
         if (nextVal) parts.push('sắp tới ' + nextVal);
@@ -536,13 +530,24 @@ function signReport(st, s) {
     let note = '', noteKind = 'dim';
     if (st.renderer && st.renderer.error && st.renderer.installed !== false) { note = st.renderer.error; noteKind = 'warn'; }
     else if (shown.length) { note = 'Đang hiện trên ' + shown.map((x) => (x === 'map' ? 'đồng hồ' : 'HUD')).join(' và '); noteKind = 'go'; }
-    else if (unpaired) { note = 'Nhập đúng mã 6 số bên trái vào app VietMap Helper trên điện thoại'; noteKind = 'warn'; }
     else note = SIGN_WHY_VI[st.why] || st.why || '';
 
+    const hud = {
+        connected: !!vh.connected,
+        transport: vh.transport || null,
+        model: vh.model || 'H1N',
+        usbName,
+        bleState: vh.bleState || 'off',
+        bleAdapter: vh.bleAdapter || null,
+        alert: vhFresh && vh.connected ? (vh.alert || null) : null,
+        next: vhFresh && vh.connected ? (vh.next || null) : null,
+        hint: vhFresh && vh.connected ? (vh.hint || null) : null,
+        disabled: srcMode === 'bmw_only',
+    };
     const dashes = !st.limit && (st.symbol === '---' || (on && empty !== 'hide'));
     return {
-        on, unpaired, limit: st.limit || null, dashes, symbol: st.symbol || null,
-        vmhudLimit: vh.limit || null, phoneLimit: p.limit || null, source: st.source || null, lines, note, noteKind,
+        on, limit: st.limit || null, dashes, symbol: st.symbol || null,
+        vmhudLimit: vh.limit || null, source: st.source || null, hud, lines, note, noteKind,
     };
 }
 
