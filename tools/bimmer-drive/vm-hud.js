@@ -64,32 +64,185 @@ function readUsbVendor(devName, sysTtyDir) {
 }
 
 /**
- * Map a VietMap HUD camera alert ({ type, dist, speed, kind? }) to one of the baked VietMap Live
- * icon variants: 'penalty' (phạt nguội), 'traffic' (giám sát / vượt đèn đỏ), 'speed' (tốc độ), 'ai'.
- * Note: H1N/H1AS/H2AS PROTOCOL:2.2.2 cmd 0x01 only emits type = 1 for all camera alerts (never
- * separating traffic vs penalty cameras); only a non-zero speed identifies a speed camera over cmd 0x01.
+ * Map a VietMap HUD alert ({ type, dist, speed, kind? }) to one of the 35 baked VietMap Live
+ * icon variants (cameras, residential area, no passing, rest area, stop lane, parking, turns,
+ * tolls, railway, tunnel).
+ * Note: H1N PROTOCOL:2.2.2 cmd 0x01 only emits type = 1 for alerts; cmd 0x40 carries the exact
+ * UTF-8 alert text so `mergeAlerts` refines the kind whenever `cmd 0x40` arrives.
  */
-const ALERT_KINDS = ['penalty', 'traffic', 'speed', 'ai'];
+const ALERT_LABELS = {
+    penalty: 'Camera phạt nguội',
+    traffic: 'Camera giám sát',
+    speed: 'Camera tốc độ',
+    checkpoint: 'Kiểm tra tốc độ',
+    ai: 'Camera AI',
+    res_in: 'Vào khu dân cư',
+    res_out: 'Ra khu dân cư',
+    no_pass_in: 'Đường cấm vượt',
+    no_pass_out: 'Hết cấm vượt',
+    rest_area: 'Trạm dừng nghỉ',
+    stop_lane: 'Làn dừng khẩn cấp',
+    no_park_stop: 'Cấm dừng - Cấm đỗ',
+    no_park_odd: 'Cấm đỗ ngày lẻ',
+    no_park_even: 'Cấm đỗ ngày chẵn',
+    no_park: 'Cấm đỗ',
+    no_entry: 'Cấm đi thẳng',
+    no_entry_no_left: 'Cấm đi thẳng, rẽ trái',
+    no_entry_no_right: 'Cấm đi thẳng, rẽ phải',
+    no_left: 'Cấm rẽ trái',
+    no_left_no_right: 'Cấm rẽ trái, rẽ phải',
+    no_left_uturn: 'Cấm rẽ trái và quay đầu',
+    no_right: 'Cấm rẽ phải',
+    no_right_uturn: 'Cấm rẽ phải và quay đầu',
+    no_uturn_left: 'Cấm quay đầu trái',
+    no_uturn_right: 'Cấm quay đầu phải',
+    only_left: 'Chỉ được rẽ trái',
+    only_right: 'Chỉ được rẽ phải',
+    only_straight: 'Chỉ được đi thẳng',
+    only_straight_left: 'Chỉ đi thẳng và rẽ trái',
+    only_straight_right: 'Chỉ đi thẳng và rẽ phải',
+    only_left_right: 'Chỉ rẽ trái và rẽ phải',
+    toll_etc: 'Trạm thu phí ETC',
+    toll: 'Trạm thu phí',
+    railway: 'Giao cắt đường sắt',
+    tunnel: 'Đường hầm',
+};
+const ALERT_KINDS = Object.keys(ALERT_LABELS);
+
+/* Longest/most-specific patterns first so compound signs always win over single ones. */
+const NAV_ALERT_RULES = [
+    ['penalty', ['camera phạt nguội', 'penaly camera', 'penalty camera']],
+    ['traffic', ['camera giao thông', 'camera giám sát', 'vượt đèn đỏ', 'traffic control camera']],
+    ['checkpoint', ['k. tra tốc độ', 'kiểm tra tốc độ', 'speed limit checkpoint']],
+    ['speed', ['camera tốc độ', 'camera bắn tốc độ', 'camera theo dõi tốc độ', 'speed limit camera']],
+    ['ai', ['camera ai']],
+    ['res_out', ['ra k. dân cư', 'ra khu dân cư', 'ra khỏi khu dân cư', 'out of residential']],
+    ['res_in', ['vào k. dân cư', 'vào khu dân cư', 'k. dân cư', 'khu dân cư', 'in residential']],
+    ['no_pass_out', ['ra đ. cấm vượt', 'ra khỏi đường cấm vượt', 'hết cấm vượt', 'hết khu vực cấm vượt', 'out of no passing']],
+    ['no_pass_in', ['cấm vượt', 'in no passing']],
+    ['rest_area', ['trạm dừng', 'rest area']],
+    ['stop_lane', ['làn dừng khẩn cấp', 'stop lane']],
+    ['no_park_stop', ['cấm dừng - cấm đỗ', 'cấm dừng']],
+    ['no_park_odd', ['cấm đỗ ngày lẻ']],
+    ['no_park_even', ['cấm đỗ ngày chẵn']],
+    ['no_park', ['cấm đỗ']],
+    ['no_entry_no_left', ['cấm đi thẳng, rẽ trái', 'no entry, no left']],
+    ['no_entry_no_right', ['cấm đi thẳng, rẽ phải', 'no entry, no right']],
+    ['no_entry', ['cấm đi thẳng', 'no entry']],
+    ['no_left_no_right', ['cấm rẽ trái, rẽ phải', 'no left turn, no right']],
+    ['no_left_uturn', ['cấm rẽ trái và quay đầu', 'no left turn, u-turn']],
+    ['no_left', ['cấm rẽ trái', 'no left turn']],
+    ['no_right_uturn', ['cấm rẽ phải và quay đầu', 'no right turn, u-turn']],
+    ['no_right', ['cấm rẽ phải', 'no right turn']],
+    ['no_uturn_left', ['cấm quay đầu trái', 'no u-turn, left']],
+    ['no_uturn_right', ['cấm quay đầu phải', 'no u-turn, right']],
+    ['only_left_right', ['chỉ được rẽ trái và rẽ phải', 'left and right turn only']],
+    ['only_straight_left', ['chỉ được đi thẳng và rẽ trái', 'straight and left turn only']],
+    ['only_straight_right', ['chỉ được đi thẳng và rẽ phải', 'straight and right turn only']],
+    ['only_straight', ['chỉ được đi thẳng', 'straight ahead only']],
+    ['only_left', ['chỉ được rẽ trái', 'left turn only']],
+    ['only_right', ['chỉ được rẽ phải', 'right turn only']],
+    ['toll_etc', ['trạm thu phí etc', 'etc toll', 'thu phí tự động']],
+    ['toll', ['trạm thu phí', 'thu phí', 'toll fee', 'toll']],
+    ['railway', ['đường sắt', 'railway']],
+    ['tunnel', ['đường hầm', 'vào hầm', 'tunnel']],
+];
+
+function classifyNavAlert(text) {
+    if (typeof text !== 'string') return null;
+    const norm = text.trim().toLowerCase();
+    if (!norm) return null;
+    for (let i = 0; i < NAV_ALERT_RULES.length; i++) {
+        const rule = NAV_ALERT_RULES[i];
+        const kind = rule[0];
+        const keys = rule[1];
+        for (let k = 0; k < keys.length; k++) {
+            if (norm.indexOf(keys[k]) >= 0) {
+                return { kind, label: ALERT_LABELS[kind], ignored: false };
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * Parse a complete C3 cmd 0x40 frame (sendCustomNavigationInformationWithDirection) without embedded image.
+ * Layout in body (after byte[12] == 0x40, excluding 8 trailer bytes):
+ *   dir(1) + imgLen(4 BE) + imgTypeOrBytes(imgLen) + dist(4 BE) + nextLen(1) + nextRoad + curLen(1) + curRoad ...
+ */
+function parseNavFrame(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 32) return null;
+    if (buf[0] !== 0xA5 || buf[1] !== 0x5A || buf[2] !== 0x37 || buf[3] !== 0xC3) return null;
+    const lenField = buf.readUInt32BE(4);
+    if (lenField < 13 || buf.length !== lenField + 8) return null;
+    if (buf[12] !== 0x40) return null;
+    const body = buf.slice(13, buf.length - 8);
+    if (body.length < 11) return null;
+    const dir = body[0];
+    const imgLen = body.readUInt32BE(1);
+    if (imgLen > 1) return null;
+    const off = 5 + imgLen;
+    if (off + 5 > body.length) return null;
+    const dist = body.readUInt32BE(off);
+    const nlen = body[off + 4];
+    const nextStart = off + 5;
+    if (nextStart + nlen + 1 > body.length) return null;
+    const nextRoad = body.slice(nextStart, nextStart + nlen).toString('utf8');
+    const clenOff = nextStart + nlen;
+    const clen = body[clenOff];
+    const curStart = clenOff + 1;
+    if (curStart + clen > body.length) return null;
+    const currentRoad = body.slice(curStart, curStart + clen).toString('utf8');
+    return { dir, dist, nextRoad, currentRoad };
+}
+
+function mergeAlerts(camAlert, navAlert) {
+    if (navAlert && navAlert.ignored) {
+        if (camAlert && !camAlert.speed && navAlert.dist > 0 && Math.abs(camAlert.dist - navAlert.dist) <= 120) {
+            return null;
+        }
+        return camAlert || null;
+    }
+    if (navAlert && navAlert.kind) {
+        const navDist = Number.isFinite(navAlert.dist) && navAlert.dist > 0 && navAlert.dist < 30000
+            ? Math.round(navAlert.dist) : null;
+        let dist = navDist;
+        if (camAlert && Number.isInteger(camAlert.dist) && camAlert.dist > 0) {
+            if (!navDist || Math.abs(camAlert.dist - navDist) <= 150) dist = camAlert.dist;
+        } else if (!dist && camAlert && Number.isInteger(camAlert.dist)) {
+            dist = camAlert.dist;
+        }
+        const speed = camAlert && camAlert.speed && navAlert.kind === 'speed' ? camAlert.speed : null;
+        return {
+            type: camAlert && Number.isInteger(camAlert.type) ? camAlert.type : 1,
+            dist: dist !== undefined ? dist : null,
+            speed,
+            kind: navAlert.kind,
+        };
+    }
+    return camAlert || null;
+}
+
 function alertKind(alert) {
-    if (!alert || !Number.isInteger(alert.type)) return null;
-    if (typeof alert.kind === 'string' && ALERT_KINDS.indexOf(alert.kind) >= 0) return alert.kind;
+    if (!alert) return null;
+    if (typeof alert.kind === 'string' && Object.prototype.hasOwnProperty.call(ALERT_LABELS, alert.kind)) {
+        return alert.kind;
+    }
+    if (!Number.isInteger(alert.type)) return null;
     if (alert.speed) return 'speed';
     return 'penalty';
 }
 
 /**
- * What to call an alert (splitCams' { type, dist, speed, kind? }) in the app's report.
- * Known from one drive (2026-11-29, VietMap Live 3.4.5, ~15 alerts): every one was type 1 with speed 0, on a
- * route the driver recalls as having surveillance cameras only, no speed cameras. So type 1 without a speed is
- * called a surveillance camera; a tuple that carries a speed is taken for a speed camera (not seen yet); any
- * other type is named by its number until it has been seen on the road. No alert, no hint.
+ * Human-readable Vietnamese alert label for status/UI reporting. No alert -> null.
  */
 function alertHint(alert) {
-    if (!alert || !Number.isInteger(alert.type)) return null;
-    if (alert.kind === 'traffic') return 'Camera giám sát';
-    if (alert.kind === 'penalty') return 'Camera phạt nguội';
-    if (alert.kind === 'ai') return 'Camera AI';
-    if (alert.kind === 'speed') return alert.speed ? 'Camera tốc độ ' + alert.speed : 'Camera tốc độ';
+    if (!alert) return null;
+    if (typeof alert.kind === 'string' && Object.prototype.hasOwnProperty.call(ALERT_LABELS, alert.kind)) {
+        if (alert.kind === 'speed' && alert.speed) return ALERT_LABELS.speed + ' ' + alert.speed;
+        return ALERT_LABELS[alert.kind];
+    }
+    if (!Number.isInteger(alert.type)) return null;
     if (alert.speed) return 'Camera tốc độ ' + alert.speed;
     if (alert.type === 1) return 'Camera giám sát';
     return 'Cảnh báo loại ' + alert.type;
@@ -256,7 +409,13 @@ function createProtocol(opts) {
             onUpdate({ kind: 'heartbeat' });
             return;
         }
-        if (cmd === 0x40 || cmd === 0x08) {
+        if (cmd === 0x40) {
+            const nav = parseNavFrame(frame);
+            if (nav) onUpdate({ kind: 'nav', nav });
+            else onUpdate({ kind: 'heartbeat' });
+            return;
+        }
+        if (cmd === 0x08) {
             onUpdate({ kind: 'heartbeat' });
             return;
         }
@@ -515,7 +674,12 @@ module.exports = {
     NOTIFY_UUID,
     WRITE_UUID,
     ADV_NAME,
+    ALERT_KINDS,
+    ALERT_LABELS,
     createRawFilter,
+    parseNavFrame,
+    classifyNavAlert,
+    mergeAlerts,
     splitCams,
     alertHint,
     alertKind,

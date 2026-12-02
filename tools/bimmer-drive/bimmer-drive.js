@@ -1,6 +1,6 @@
 'use strict';
 /**
- * bimmer-drive.js - Unified Root Cluster & Camera Coordinator for BMW MGU iDrive 7 (`1.2.1`).
+ * bimmer-drive.js - Unified Root Cluster & Camera Coordinator for BMW MGU iDrive 7 (`1.2.2`).
  *
  * Replaces THREE separate 24/7 systemd services (`xinhan-cam`, `vietmap-signs`, `vietmap-cluster`)
  * and TWO child Node workers (`nav.js`, `probe.js` unless diagnostic probing is explicitly enabled)
@@ -28,7 +28,7 @@ const wocMirror = require('./woc-mirror');
 const vmHud = require('./vm-hud');
 const dbusBluezHud = require('./dbus-bluez-hud');
 
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
 
 const CFG = {
@@ -72,6 +72,7 @@ const ANH_APP = /^anh_dai_dien\d*$/;
 const VIEWS = ['none', 'left', 'right', 'all', 'front'];
 const RESTART_MS = 2000, RESTART_MAX_MS = 60000, YOUNG_MS = 10000, LOG_MAX = 512 * 1024;
 const VMHUD_SIGN_STALE_MS = 8000;
+const VMHUD_NAV_ALERT_STALE_MS = 8000;
 const STATUS_FILE = () => path.join(CFG.run, 'status.json');
 const APP_RUN = () => path.join(CFG.run, 'app');
 const CTL_SOCK = () => path.join(APP_RUN(), 'ctl.sock');
@@ -291,15 +292,20 @@ let ALERT_ICONS = null;
 function alertIcons() {
     if (ALERT_ICONS) return ALERT_ICONS;
     const raw = JSON.parse(fs.readFileSync(path.join(__dirname, 'alert-icons.json'), 'utf8'));
-    const icons = {};
-    const expected = raw.w * raw.h * 4;
-    Object.keys(raw.icons).forEach((k) => {
-        const buf = zlib.inflateSync(Buffer.from(raw.icons[k], 'base64'));
-        if (buf.length !== expected) throw new Error('alert-icons.json: icon ' + k + ' has wrong size');
-        icons[k] = buf;
-    });
-    ALERT_ICONS = { w: raw.w, h: raw.h, icons };
+    ALERT_ICONS = { w: raw.w, h: raw.h, encoded: raw.icons || {}, icons: {} };
     return ALERT_ICONS;
+}
+
+function getAlertIcon(kind) {
+    const data = alertIcons();
+    const k = Object.prototype.hasOwnProperty.call(data.encoded, kind) ? kind : 'penalty';
+    if (!data.icons[k]) {
+        const expected = data.w * data.h * 4;
+        const buf = zlib.inflateSync(Buffer.from(data.encoded[k], 'base64'));
+        if (buf.length !== expected) throw new Error('alert-icons.json: icon ' + k + ' has wrong size');
+        data.icons[k] = buf;
+    }
+    return { w: data.w, h: data.h, buf: data.icons[k] };
 }
 
 function blitIcon(px, S, icon, w, h, dx, dy, dw, dh) {
@@ -334,20 +340,19 @@ function blitIcon(px, S, icon, w, h, dx, dy, dw, dh) {
     }
 }
 
-/* Official VietMap Live round red-ring camera icon (`penalty`, `traffic`, `speed`, `ai`); on HUD adds red distance pill. */
+/* Official VietMap Live alert icons (`alert-icons.json`); on HUD adds red distance pill when metres is set. */
 function drawAlert(S, metres, kind) {
     const px = Buffer.alloc(S * S * 4);
-    const data = alertIcons();
-    const icon = data.icons[kind] || data.icons.penalty;
+    const icon = getAlertIcon(kind || 'penalty');
     const withText = metres !== null && metres !== undefined;
     if (!withText) {
-        blitIcon(px, S, icon, data.w, data.h, 0, 0, S, S);
+        blitIcon(px, S, icon.buf, icon.w, icon.h, 0, 0, S, S);
         return px;
     }
     const RED_PILL = [215, 32, 38], WHITE = [255, 255, 255];
     const iconS = Math.round(S * 0.70);
     const ix = Math.round((S - iconS) / 2);
-    blitIcon(px, S, icon, data.w, data.h, ix, 0, iconS, iconS);
+    blitIcon(px, S, icon.buf, icon.w, icon.h, ix, 0, iconS, iconS);
     fillShape(px, S, WHITE, sdRoundRect(S / 2, S * 0.83, S * 0.45, S * 0.165, S * 0.11));
     fillShape(px, S, RED_PILL, sdRoundRect(S / 2, S * 0.83, S * 0.43, S * 0.145, S * 0.095));
     drawDigits(px, S, String(metres), S / 2, S * 0.83, S * 0.23, S * 0.74, WHITE);
@@ -359,7 +364,7 @@ function alertPixels(S, metres, kind) {
     const k = kind || 'penalty';
     const key = k + '@' + S + '@' + (metres === null || metres === undefined ? '' : metres);
     if (!alertCache.has(key)) {
-        if (alertCache.size > 60) alertCache.clear();
+        if (alertCache.size > 120) alertCache.clear();
         alertCache.set(key, drawAlert(S, metres, k));
     }
     return alertCache.get(key);
@@ -559,9 +564,22 @@ function arLine(ar, nav, now, dataDir) {
 
 const vmhud = {
     transport: null, connected: false, model: null, at: 0,
-    limit: null, next: null, nextDist: null, camType: null, camDist: null, hint: null, alert: null,
+    limit: null, next: null, nextDist: null, camType: null, camDist: null, hint: null, alert: null, navAlert: null,
     packets: 0, bleState: 'off', bleAdapter: null, bleError: null, bleDetail: null, usbDev: null,
 };
+
+function applyNavPayload(nav, now) {
+    if (!nav || typeof nav !== 'object') return;
+    const text = typeof nav.nextRoad === 'string' ? nav.nextRoad : '';
+    const c = vmHud.classifyNavAlert(text);
+    if (!c) {
+        vmhud.navAlert = null;
+        return;
+    }
+    const rawDist = Number(nav.dist);
+    const dist = Number.isFinite(rawDist) && rawDist > 0 && rawDist < 30000 ? Math.round(rawDist) : null;
+    vmhud.navAlert = { kind: c.kind || null, ignored: !!c.ignored, dist, text, at: now };
+}
 
 /* ---------------- Waze on Cluster & Geometry ---------------- */
 
@@ -910,12 +928,13 @@ function decideSigns(ctrl, nativeState, nativeFresh, now) {
     };
     const hud = Object.assign({ visible: showOk && wantHud && woc.hud, guide: guideHold }, g.hud);
 
-    /* camera ahead (VietMap HUD bridge): icon beside the sign on the cluster map; on the HUD with the metres */
-    const alert = d.on && vmhudFresh && vmhud.connected && vmhud.alert && !placing ? vmhud.alert : null;
+    /* camera & road alerts (VietMap HUD cmd 0x01 refined by cmd 0x40): icon beside sign; on HUD with metres when > 0 */
+    const freshNav = (vmhud.navAlert && now - vmhud.navAlert.at <= VMHUD_NAV_ALERT_STALE_MS && now >= vmhud.navAlert.at - 2000) ? vmhud.navAlert : null;
+    const alert = d.on && vmhudFresh && vmhud.connected && !placing ? vmHud.mergeAlerts(vmhud.alert, freshNav) : null;
     const alertOk = renderer.installed !== false && !!alert;
     const alertKind = alert ? vmHud.alertKind(alert) : null;
     const mapAlert = Object.assign({ visible: alertOk && wantMap && clusterSurface && !onPanel, guide: guideHold, metres: null, kind: alertKind }, g.mapAlert);
-    const hudAlert = Object.assign({ visible: alertOk && wantHud && woc.hud, guide: guideHold, metres: alert ? alertMetres(alert.dist) : null, kind: alertKind }, g.hudAlert);
+    const hudAlert = Object.assign({ visible: alertOk && wantHud && woc.hud, guide: guideHold, metres: alert && alert.dist ? alertMetres(alert.dist) : null, kind: alertKind }, g.hudAlert);
 
     let why = '';
     if (!d.on) why = 'off in the app';
@@ -1162,13 +1181,14 @@ function run() {
                 at: vmhud.at ? new Date(vmhud.at).toISOString() : null,
                 ago_ms: vmhud.at ? now - vmhud.at : null,
                 limit: vmhud.limit,
-                alert: vmhud.alert,
+                alert: s.alert,
+                nav_alert: vmhud.navAlert,
                 alert_shown: [s.mapAlert.visible ? 'map' : null, s.hudAlert.visible ? 'hud' : null].filter(Boolean),
                 next: vmhud.next,
                 next_dist: vmhud.nextDist,
                 cam_type: vmhud.camType,
                 cam_dist: vmhud.camDist,
-                hint: vmhud.hint,
+                hint: vmHud.alertHint(s.alert),
                 packets: vmhud.packets,
                 bleState: vmhud.bleState,
                 bleAdapter: vmhud.bleAdapter,
@@ -1231,6 +1251,9 @@ function run() {
             vmhud.camType = ev.camType !== undefined ? ev.camType : null;
             vmhud.camDist = ev.camDist !== undefined ? ev.camDist : null;
             vmhud.hint = ev.hint || null;
+        } else if (ev.kind === 'nav' && ev.nav) {
+            vmhud.connected = true;
+            applyNavPayload(ev.nav, now);
         }
         try { coordinate(now); } catch (e) { log('vmhud tick: ' + e.message); }
     }
@@ -1263,11 +1286,27 @@ function run() {
                     vmhud.connected = false;
                     vmhud.limit = null;
                     vmhud.alert = null;
+                    vmhud.navAlert = null;
                 }
                 try { coordinate(Date.now()); } catch (e) {}
             },
             onFrame: (ev) => onVmHudEvent('usb', ev),
-            onRaw: (msg) => appendVmHudRaw(vmHudRawFilter(msg, Date.now())),
+            onRaw: (msg) => {
+                const now = Date.now();
+                if (msg && msg.dir === 'rx' && typeof msg.hex === 'string' && msg.hex.length >= 64 && msg.hex.length <= 600
+                    && msg.hex.slice(0, 8).toLowerCase() === 'a55a37c3' && msg.hex.slice(24, 26).toLowerCase() === '40'
+                    && /^[0-9a-fA-F]+$/.test(msg.hex)) {
+                    const nav = vmHud.parseNavFrame(Buffer.from(msg.hex, 'hex'));
+                    if (nav) {
+                        vmhud.at = now;
+                        vmhud.transport = 'usb';
+                        vmhud.connected = true;
+                        applyNavPayload(nav, now);
+                        try { coordinate(now); } catch (e) {}
+                    }
+                }
+                appendVmHudRaw(vmHudRawFilter(msg, now));
+            },
             onJson: (msg) => {
                 const now = Date.now();
                 /* camAgeMs (bridge firmware): ms since VietMap last sent a sign; -1 = never. A sign the
@@ -1281,7 +1320,17 @@ function run() {
                 vmhud.connected = connected;
                 vmhud.model = typeof msg.model === 'string' ? msg.model.slice(0, 20) : (vmhud.model || 'H1N');
                 vmhud.limit = Number.isInteger(lim) && lim >= 5 && lim <= 199 ? lim : null;
-                /* bridge v2: the tuples as VietMap sent them; the sign is the type-0 one, anything else near is a camera */
+                if (!connected) {
+                    vmhud.navAlert = null;
+                } else if (msg.nav && typeof msg.nav === 'object') {
+                    const navAge = Number(msg.nav.ageMs);
+                    if (msg.nav.ageMs !== undefined && Number.isFinite(navAge) && navAge >= 0 && navAge <= VMHUD_NAV_ALERT_STALE_MS) {
+                        applyNavPayload({ dir: msg.nav.dir, dist: msg.nav.dist, nextRoad: msg.nav.next, currentRoad: msg.nav.road }, now - navAge);
+                    } else if (vmhud.navAlert && now - vmhud.navAlert.at > VMHUD_NAV_ALERT_STALE_MS) {
+                        vmhud.navAlert = null;
+                    }
+                }
+                /* bridge v2+: the tuples as VietMap sent them; the sign is the type-0 one, anything else near is an alert */
                 const split = vmHud.splitCams(msg.cams);
                 const prevAlert = vmhud.alert;
                 if (split.known && !stale && connected) {
@@ -1297,7 +1346,8 @@ function run() {
                 vmhud.next = Number.isInteger(nxt) && nxt >= 5 && nxt <= 199 ? nxt : null;
                 vmhud.camDist = Number.isFinite(Number(msg.dist)) ? Number(msg.dist) : null;
                 vmhud.camType = Number.isFinite(Number(msg.camType)) ? Number(msg.camType) : null;
-                vmhud.hint = vmHud.alertHint(vmhud.alert);   // nothing ahead: no hint (camType is the first tuple's type, 1 even then)
+                const freshNav = (vmhud.navAlert && now - vmhud.navAlert.at <= VMHUD_NAV_ALERT_STALE_MS && now >= vmhud.navAlert.at - 2000) ? vmhud.navAlert : null;
+                vmhud.hint = vmHud.alertHint(vmHud.mergeAlerts(vmhud.alert, freshNav));
                 vmhud.packets++;
                 try { coordinate(now); } catch (e) {}
             },
@@ -1361,7 +1411,7 @@ module.exports = {
         liveControl = null; liveControlDir = null; labelSeq = null;
         Object.assign(vmhud, {
             transport: null, connected: false, model: null, at: 0,
-            limit: null, next: null, nextDist: null, camType: null, camDist: null, hint: null, alert: null,
+            limit: null, next: null, nextDist: null, camType: null, camDist: null, hint: null, alert: null, navAlert: null,
             packets: 0, bleState: 'off', bleAdapter: null, bleError: null, bleDetail: null, usbDev: null,
         });
     },

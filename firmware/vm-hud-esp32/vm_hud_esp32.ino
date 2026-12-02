@@ -65,6 +65,12 @@ static int nextLimit = 0;
 static int currentDist = 0;
 static int currentCamType = 0;
 
+static uint8_t navDir = 0;
+static uint32_t navDist = 0;
+static char navNext[96] = "";
+static char navRoad[96] = "";
+static unsigned long lastNavMs = 0;
+
 /* Nguyên văn các bộ (loại, khoảng cách m, tốc độ) trong gói 0x01 mới nhất. bimmer-drive tự tách
    biển tốc độ và cảnh báo camera từ đây, nên đổi cách hiểu không cần nạp lại firmware. */
 #define MAX_CAMS 6
@@ -151,9 +157,20 @@ static void sendHudInfo() {
     sendC3Frame(0x0E, (const uint8_t*)info, strlen(info));
 }
 
+static void writeJsonStr(const char* s) {
+    Serial.write('"');
+    for (; s && *s; s++) {
+        uint8_t c = (uint8_t)*s;
+        if (c == '"' || c == '\\') { Serial.write('\\'); Serial.write(c); }
+        else if (c >= 0x20) Serial.write(c);
+    }
+    Serial.write('"');
+}
+
 static void emitJson() {
     lastEmitMs = millis();
     long camAge = lastCamMs ? (long)(millis() - lastCamMs) : -1;
+    long navAge = lastNavMs ? (long)(millis() - lastNavMs) : -1;
     char cams[MAX_CAMS * 16 + 4];
     size_t n = 0;
     cams[n++] = '[';
@@ -164,10 +181,15 @@ static void emitJson() {
     cams[n++] = ']';
     cams[n] = 0;
     Serial.printf(
-        "{\"t\":\"vmhud\",\"v\":2,\"limit\":%d,\"next\":%d,\"dist\":%d,\"camType\":%d,\"connected\":%s,\"model\":\"H1N\",\"camAgeMs\":%ld,\"camFrames\":%lu,\"rxDrop\":%lu,\"rxPartial\":%lu,\"cams\":%s}\n",
+        "{\"t\":\"vmhud\",\"v\":3,\"limit\":%d,\"next\":%d,\"dist\":%d,\"camType\":%d,\"connected\":%s,\"model\":\"H1N\",\"camAgeMs\":%ld,\"camFrames\":%lu,\"rxDrop\":%lu,\"rxPartial\":%lu,\"cams\":%s,\"nav\":{\"dir\":%u,\"dist\":%lu,\"next\":",
         currentLimit, nextLimit, currentDist, currentCamType,
         bleConnected ? "true" : "false", camAge, (unsigned long)camFrames,
-        (unsigned long)rxDropped, (unsigned long)rxPartial, cams);
+        (unsigned long)rxDropped, (unsigned long)rxPartial, cams,
+        (unsigned)(bleConnected ? navDir : 0), (unsigned long)(bleConnected ? navDist : 0));
+    writeJsonStr(bleConnected ? navNext : "");
+    Serial.print(",\"road\":");
+    writeJsonStr(bleConnected ? navRoad : "");
+    Serial.printf(",\"ageMs\":%ld}}\n", bleConnected ? navAge : -1L);
 }
 
 static void handleCameraTuples(const uint8_t* data, size_t count) {
@@ -201,10 +223,47 @@ static void handleCameraTuples(const uint8_t* data, size_t count) {
     emitJson();
 }
 
+static void copyUtf8(char* dst, size_t dstSz, const uint8_t* src, size_t srcLen) {
+    if (dstSz == 0) return;
+    size_t n = srcLen < dstSz - 1 ? srcLen : dstSz - 1;
+    /* Tránh cắt ngang giữa ký tự UTF-8 nhiều byte nếu chuỗi dài hơn buffer. */
+    if (srcLen > n) {
+        while (n > 0 && (src[n] & 0xC0) == 0x80) n--;
+    }
+    if (n > 0) memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
+static void handleNavCommand(const uint8_t* body, size_t bodyLen) {
+    if (bodyLen < 11) return;
+    uint32_t imgLen = ((uint32_t)body[1] << 24) | ((uint32_t)body[2] << 16) |
+                      ((uint32_t)body[3] << 8) | body[4];
+    if (imgLen > 1) return;
+    size_t off = 5 + imgLen;
+    if (off + 5 > bodyLen) return;
+    uint32_t dist = ((uint32_t)body[off] << 24) | ((uint32_t)body[off + 1] << 16) |
+                    ((uint32_t)body[off + 2] << 8) | body[off + 3];
+    size_t nlen = body[off + 4];
+    size_t nextStart = off + 5;
+    if (nextStart + nlen + 1 > bodyLen) return;
+    size_t clen = body[nextStart + nlen];
+    size_t curStart = nextStart + nlen + 1;
+    if (curStart + clen > bodyLen) return;
+
+    navDir = body[0];
+    navDist = dist;
+    copyUtf8(navNext, sizeof(navNext), body + nextStart, nlen);
+    copyUtf8(navRoad, sizeof(navRoad), body + curStart, clen);
+    lastNavMs = millis();
+    emitJson();
+}
+
 /* Xử lý một lệnh C3 (cmd + body). Dùng chung cho khung đủ và khung bị cụt. */
 static void handleC3Command(uint8_t cmd, const uint8_t* body, size_t bodyLen) {
     if (cmd == 0x01) {
         if (bodyLen >= 4) handleCameraTuples(body, bodyLen / 4);
+    } else if (cmd == 0x40) {
+        handleNavCommand(body, bodyLen);
     } else if (cmd == 0x0E) {
         sendHudInfo();
         emitJson();
@@ -334,6 +393,7 @@ static void handleBleEvents() {
         bleConnected = false;
         sendWelcomePending = false;
         currentLimit = 0; nextLimit = 0; currentDist = 0; currentCamType = 0; camCount = 0;
+        navDir = 0; navDist = 0; navNext[0] = 0; navRoad[0] = 0; lastNavMs = 0;
         rxLen = 0;
         clearRxQueue();
         emitJson();

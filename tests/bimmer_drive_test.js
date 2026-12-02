@@ -591,7 +591,7 @@ setInterval(() => {
     await sleep(400);
 
     const st0 = JSON.parse(fs.readFileSync(path.join(runDir, 'status.json'), 'utf8'));
-    ok(st0.version === '1.2.1' && st0.shown.indexOf('map') >= 0, 'v1.2.1 coordinator renders map layer while waze-on-cluster is suspended');
+    ok(st0.version === '1.2.2' && st0.shown.indexOf('map') >= 0, 'v1.2.2 coordinator renders map layer while waze-on-cluster is suspended');
     ok(st0.phone === undefined && st0.pairing === undefined && st0.port === undefined && st0.firewall === undefined && st0.screen === undefined,
         'status.json omits obsolete phone, pairing, port, firewall, and screen fields');
     ok(selectedAdapter === '/org/bluez/hci1' && seenAliasWrites.length === 0, 'dbus-bluez-hud prefers secondary hci1 over hci0 and never renames Adapter1.Alias');
@@ -599,7 +599,7 @@ setInterval(() => {
     ok(fullHudReply.toString('utf8').indexOf('MODEL:H1N,HW:1.0,FW:1.0,PROTOCOL:2.2.2') >= 0, 'dbus-bluez-hud emits chunked PropertiesChanged HUDInfo reply over D-Bus');
     ok(st0.vmhud && st0.vmhud.connected === true && st0.vmhud.bleState === 'advertising' && st0.vmhud.bleDetail === 'hci1 ok' && st0.vmhud.limit === 80 && st0.limit === 80 && st0.source === 'vmhud',
         'Live BlueZ GATT VietMap HUD connection updates cluster sign to 80 km/h with source=vmhud');
-    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.2.1', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
+    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.2.2', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
 
     // Test ESP32 USB Serial Bridge: must IGNORE BMW internal ttyACM0 (no allowlisted idVendor) and ACCEPT ESP32 VID 303a
     const mockSysTty = path.join(tmp, 'sys-tty');
@@ -674,6 +674,100 @@ setInterval(() => {
         }
         ok(pxHudPen[pillO + 3] === 255 && hasRedPill && hasWhiteDigit, 'HUD drawAlert draws crisp red distance pill with white digits');
     }
+
+    // parseNavFrame (cmd 0x40) on real captured 89-byte Android BLE frame
+    {
+        const realNavHex = 'a55a37c3000000516b1021ce40fe0000000101000000be1754e1bb916320c491e1bb99207469e1babf70207468656f174e677579e1bb856e204cc6b0c6a16e672042e1bab16e67000000000000000000008e0539a5c79dd35c';
+        const nav = VH.parseNavFrame(Buffer.from(realNavHex, 'hex'));
+        ok(nav && nav.dir === 254 && nav.dist === 190
+            && nav.nextRoad === 'Tốc độ tiếp theo' && nav.currentRoad === 'Nguyễn Lương Bằng',
+            'parseNavFrame decodes real captured 89-byte Android BLE cmd 0x40 frame');
+        ok(VH.parseNavFrame(Buffer.from(realNavHex.slice(0, 60), 'hex')) === null,
+            'parseNavFrame rejects truncated cmd 0x40 frames');
+        const withImg = VH.buildC3Frame(0x40, Buffer.from([254, 0, 0, 0, 10, 0, 0, 0, 0, 0, 100]));
+        ok(VH.parseNavFrame(withImg) === null, 'parseNavFrame ignores frames with embedded image payload');
+    }
+
+    // classifyNavAlert across all 35 alert kinds, disambiguation, and normal streets
+    {
+        const samples = [
+            ['penalty', 'Camera phạt nguội'],
+            ['traffic', 'Camera giao thông'],
+            ['traffic', 'Traffic Control Camera'],
+            ['speed', 'Speed Limit Camera'],
+            ['checkpoint', 'K. Tra Tốc Độ'],
+            ['ai', 'Camera AI'],
+            ['res_in', 'Sắp Vào K. Dân cư'],
+            ['res_out', 'Sắp Ra K. Dân cư'],
+            ['no_pass_in', 'Sắp Vào Đ. Cấm vượt'],
+            ['no_pass_out', 'Sắp Ra Đ. Cấm vượt'],
+            ['rest_area', 'Trạm dừng Cao Tốc'],
+            ['stop_lane', 'Stop Lane'],
+            ['no_park_stop', 'Cấm dừng - Cấm đỗ'],
+            ['no_park_odd', 'Cấm đỗ ngày lẻ'],
+            ['no_park_even', 'Cấm đỗ ngày chẵn'],
+            ['no_park', 'Cấm đỗ'],
+            ['no_entry_no_left', 'Cấm đi thẳng, rẽ trái'],
+            ['no_entry_no_right', 'Cấm đi thẳng, rẽ phải'],
+            ['no_entry', 'Cấm đi thẳng'],
+            ['no_left_no_right', 'Cấm rẽ trái, rẽ phải'],
+            ['no_left_uturn', 'Cấm rẽ trái và quay đầu'],
+            ['no_left', 'Cấm rẽ trái'],
+            ['no_right_uturn', 'Cấm rẽ phải và quay đầu'],
+            ['no_right', 'Cấm rẽ phải'],
+            ['no_uturn_left', 'Cấm quay đầu trái'],
+            ['no_uturn_right', 'Cấm quay đầu phải'],
+            ['only_left_right', 'Chỉ được rẽ trái và rẽ phải'],
+            ['only_straight_left', 'Chỉ được đi thẳng và rẽ trái'],
+            ['only_straight_right', 'Chỉ được đi thẳng và rẽ phải'],
+            ['only_straight', 'Chỉ được đi thẳng'],
+            ['only_left', 'Chỉ được rẽ trái'],
+            ['only_right', 'Chỉ được rẽ phải'],
+            ['toll_etc', 'Trạm thu phí ETC'],
+            ['toll', 'Toll Fee'],
+            ['railway', 'Giao với Đường Sắt'],
+            ['tunnel', 'Sắp vào đường hầm'],
+        ];
+        const allOk = samples.every((pair) => {
+            const r = VH.classifyNavAlert(pair[1]);
+            return r && !r.ignored && r.kind === pair[0] && typeof r.label === 'string' && r.label.length > 0;
+        });
+        ok(allOk, 'classifyNavAlert maps all 35 Vietnamese/English alert titles with compound disambiguation');
+        ok(VH.classifyNavAlert('Tốc độ tiếp theo') === null && VH.classifyNavAlert('Nguyễn Văn Linh') === null,
+            'classifyNavAlert returns null for normal street names and speed-ahead captions');
+    }
+
+    // mergeAlerts: refines cmd 0x01 camera, creates standalone nav alert, supports optional ignored filtering
+    {
+        const refined = VH.mergeAlerts({ type: 1, dist: 245, speed: null }, { kind: 'traffic', ignored: false, dist: 250 });
+        ok(refined && refined.kind === 'traffic' && refined.dist === 245 && VH.alertHint(refined) === 'Camera giám sát',
+            'mergeAlerts refines cmd 0x01 camera type using cmd 0x40 text while keeping 1Hz cmd 0x01 distance');
+        const resIn = VH.mergeAlerts(null, { kind: 'res_in', ignored: false, dist: 210 });
+        ok(resIn && resIn.kind === 'res_in' && resIn.dist === 210 && VH.alertHint(resIn) === 'Vào khu dân cư',
+            'mergeAlerts promotes standalone non-camera alerts (e.g. res_in) without cmd 0x01');
+        const resNoDist = VH.mergeAlerts(null, { kind: 'res_out', ignored: false, dist: null });
+        ok(resNoDist && resNoDist.kind === 'res_out' && resNoDist.dist === null && VH.alertKind(resNoDist) === 'res_out',
+            'mergeAlerts and alertKind handle nav alerts with null distance');
+        const suppressed = VH.mergeAlerts({ type: 1, dist: 190, speed: null }, { kind: null, ignored: true, dist: 195 });
+        ok(suppressed === null, 'mergeAlerts suppresses generic type-1 camera when navAlert.ignored is true');
+        const keepSpd = VH.mergeAlerts({ type: 1, dist: 190, speed: 60 }, { kind: null, ignored: true, dist: 195 });
+        ok(keepSpd && keepSpd.speed === 60, 'mergeAlerts never suppresses an explicit speed-camera tuple');
+    }
+
+    // All 35 baked icons render crisply for both cluster (no pill) and HUD (with/without metres)
+    {
+        ok(VH.ALERT_KINDS.length === 35, 'ALERT_KINDS contains all 35 authentic VietMap Live alert variants');
+        const rendered = VH.ALERT_KINDS.map((k) => BD.drawAlert(96, null, k));
+        const allValid = rendered.every((b, idx) => {
+            const k = VH.ALERT_KINDS[idx];
+            const hudWith = BD.drawAlert(80, 250, k);
+            const hudNoDist = BD.drawAlert(80, null, k);
+            return b.length === 96 * 96 * 4 && b[(48 * 96 + 48) * 4 + 3] > 200
+                && hudWith.length === 80 * 80 * 4 && hudNoDist.length === 80 * 80 * 4;
+        });
+        ok(allValid && !rendered[5].equals(rendered[6]) && !rendered[7].equals(rendered[8]),
+            'drawAlert renders all 35 baked icons cleanly on cluster and HUD (with and without distance pill)');
+    }
     // The BLE name VietMap Live 3.4.5 lists AND connects over BLE GATT (measured on a phone)
     ok(VH.ADV_NAME === 'vietmap-HUD_V3(BLE)', 'bridge advertises the name VietMap Live connects to over BLE');
 
@@ -715,11 +809,11 @@ setInterval(() => {
     // Verify component.json files exist on disk and obsolete OCR files are removed
     const comp = JSON.parse(fs.readFileSync(path.join(__dirname, '../tools/bimmer-drive/component.json'), 'utf8'));
     const compFiles = comp.files.map((f) => f.path);
-    ok(comp.version === '1.2.1'
+    ok(comp.version === '1.2.2'
         && compFiles.indexOf('alert-icons.json') >= 0
         && compFiles.every((f) => fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f)))
         && ['signread.js', 'jpeg.js', 'digit-templates.json'].every((f) => compFiles.indexOf(f) < 0 && !fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f))),
-        'component.json v1.2.1 lists alert-icons.json and only existing files, omitting removed OCR files');
+        'component.json v1.2.2 lists alert-icons.json and only existing files, omitting removed OCR files');
 
     const sockPath = path.join(runDir, 'app', 'ctl.sock');
     ok(fs.existsSync(sockPath), 'Unix control socket ctl.sock created');
@@ -780,6 +874,24 @@ setInterval(() => {
         BD.vmhud.limit = null;
         const dOff = BD.decideSigns(ctrlOnly, null, false, tNow);
         ok(dOff.limit === null && dOff.why === 'no hud yet', 'disconnected vmhud reports "no hud yet"');
+        // Non-camera navAlert (e.g. residential area) & excluded toll suppression in decideSigns
+        BD.vmhud.connected = true;
+        BD.vmhud.limit = 60;
+        BD.vmhud.at = tNow;
+        BD.vmhud.alert = null;
+        BD.vmhud.navAlert = { kind: 'res_in', ignored: false, dist: 240, text: 'Sắp Vào K. Dân cư', at: tNow };
+        const dRes = BD.decideSigns(ctrlOnly, null, false, tNow);
+        ok(dRes.hudAlert.kind === 'res_in' && dRes.hudAlert.metres === 240 && dRes.mapAlert.kind === 'res_in',
+            'decideSigns renders standalone cmd 0x40 residential alert when cmd 0x01 has no camera tuple');
+        BD.vmhud.alert = null;
+        BD.vmhud.navAlert = { kind: 'toll_etc', ignored: false, dist: 310, text: 'Trạm thu phí ETC', at: tNow };
+        const dToll = BD.decideSigns(ctrlOnly, null, false, tNow);
+        ok(dToll.hudAlert.kind === 'toll_etc' && dToll.hudAlert.metres === 310 && dToll.mapAlert.kind === 'toll_etc',
+            'decideSigns renders ETC toll alert cleanly across cluster and HUD');
+        BD.vmhud.navAlert = { kind: 'toll_etc', ignored: false, dist: 310, text: 'Trạm thu phí ETC', at: tNow - 10000 };
+        const dExpired = BD.decideSigns(ctrlOnly, null, false, tNow);
+        ok(dExpired.alert === null && dExpired.mapAlert.visible === false && dExpired.hudAlert.visible === false,
+            'decideSigns expires stale navAlert after VMHUD_NAV_ALERT_STALE_MS');
         BD._reset();
     }
 
