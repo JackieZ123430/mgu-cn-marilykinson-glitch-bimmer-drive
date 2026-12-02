@@ -17,7 +17,7 @@ const path = require('path');
 const cp = require('child_process');
 const oapgen = require('./oapgen-gen');
 
-const DEFAULT_HOLD_KM = 0.5;
+const DEFAULT_HOLD_KM = 0.3;
 const DEFAULT_MIN_LIMIT = 10;
 const ERR_LIMIT = Math.max(3, Number(process.env.BD_NAV_ERR_LIMIT) || 8);
 const EMPTY_LIMIT = Math.max(1, Number(process.env.BD_NAV_EMPTY_LIMIT) || 5);
