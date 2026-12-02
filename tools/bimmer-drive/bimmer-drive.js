@@ -1,6 +1,6 @@
 'use strict';
 /**
- * bimmer-drive.js - Unified Root Cluster & Camera Coordinator for BMW MGU iDrive 7 (`1.2.0`).
+ * bimmer-drive.js - Unified Root Cluster & Camera Coordinator for BMW MGU iDrive 7 (`1.2.1`).
  *
  * Replaces THREE separate 24/7 systemd services (`xinhan-cam`, `vietmap-signs`, `vietmap-cluster`)
  * and TWO child Node workers (`nav.js`, `probe.js` unless diagnostic probing is explicitly enabled)
@@ -28,7 +28,7 @@ const wocMirror = require('./woc-mirror');
 const vmHud = require('./vm-hud');
 const dbusBluezHud = require('./dbus-bluez-hud');
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
 
 const CFG = {
@@ -252,7 +252,6 @@ const sdRoundRect = (cx, cy, hw, hh, r) => (x, y) => {
     const qx = Math.max(0, Math.abs(x - cx) - (hw - r)), qy = Math.max(0, Math.abs(y - cy) - (hh - r));
     return 0.5 - (Math.sqrt(qx * qx + qy * qy) - r);
 };
-const sdCircle = (cx, cy, r) => (x, y) => 0.5 - (Math.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) - r);
 
 function drawDigits(px, S, text, cx, cy, height, maxW, colour) {
     const D = digits();
@@ -288,27 +287,80 @@ function alertMetres(dist) {
     return Math.min(9950, Math.round(d / 50) * 50);
 }
 
-/* A blue plate with a white camera; with `metres`, the camera moves up and the number sits under it. */
-function drawAlert(S, metres) {
+let ALERT_ICONS = null;
+function alertIcons() {
+    if (ALERT_ICONS) return ALERT_ICONS;
+    const raw = JSON.parse(fs.readFileSync(path.join(__dirname, 'alert-icons.json'), 'utf8'));
+    const icons = {};
+    const expected = raw.w * raw.h * 4;
+    Object.keys(raw.icons).forEach((k) => {
+        const buf = zlib.inflateSync(Buffer.from(raw.icons[k], 'base64'));
+        if (buf.length !== expected) throw new Error('alert-icons.json: icon ' + k + ' has wrong size');
+        icons[k] = buf;
+    });
+    ALERT_ICONS = { w: raw.w, h: raw.h, icons };
+    return ALERT_ICONS;
+}
+
+function blitIcon(px, S, icon, w, h, dx, dy, dw, dh) {
+    if (dw <= 0 || dh <= 0) return;
+    const x0 = Math.max(0, Math.floor(dx)), x1 = Math.min(S, Math.ceil(dx + dw));
+    const y0 = Math.max(0, Math.floor(dy)), y1 = Math.min(S, Math.ceil(dy + dh));
+    const at = (ix, iy, c) => {
+        const cx = ix < 0 ? 0 : ix >= w ? w - 1 : ix;
+        const cy = iy < 0 ? 0 : iy >= h ? h - 1 : iy;
+        const o = (cy * w + cx) * 4;
+        if (c === 3) return icon[o + 3] / 255;
+        return (icon[o + c] * (icon[o + 3] / 255));
+    };
+    for (let y = y0; y < y1; y++) {
+        const v = ((y + 0.5 - dy) / dh) * h - 0.5;
+        const iy0 = Math.floor(v), iy1 = iy0 + 1, fy = v - iy0;
+        for (let x = x0; x < x1; x++) {
+            const u = ((x + 0.5 - dx) / dw) * w - 0.5;
+            const ix0 = Math.floor(u), ix1 = ix0 + 1, fx = u - ix0;
+            const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+            const aSrc = at(ix0, iy0, 3) * w00 + at(ix1, iy0, 3) * w10 + at(ix0, iy1, 3) * w01 + at(ix1, iy1, 3) * w11;
+            if (aSrc <= 0.001) continue;
+            const o = (y * S + x) * 4;
+            const aDst = px[o + 3] / 255;
+            const aOut = aSrc + aDst * (1 - aSrc);
+            for (let c = 0; c < 3; c++) {
+                const premulSrc = at(ix0, iy0, c) * w00 + at(ix1, iy0, c) * w10 + at(ix0, iy1, c) * w01 + at(ix1, iy1, c) * w11;
+                px[o + c] = Math.min(255, Math.round((premulSrc + px[o + c] * aDst * (1 - aSrc)) / (aOut || 1)));
+            }
+            px[o + 3] = Math.min(255, Math.round(aOut * 255));
+        }
+    }
+}
+
+/* Official VietMap Live round red-ring camera icon (`penalty`, `traffic`, `speed`, `ai`); on HUD adds red distance pill. */
+function drawAlert(S, metres, kind) {
     const px = Buffer.alloc(S * S * 4);
-    const BLUE = [22, 92, 200], WHITE = [255, 255, 255];
+    const data = alertIcons();
+    const icon = data.icons[kind] || data.icons.penalty;
     const withText = metres !== null && metres !== undefined;
-    const c = S / 2, k = withText ? 0.66 : 1, cy = withText ? S * 0.34 : S * 0.52;
-    fillShape(px, S, BLUE, sdRoundRect(c, c, S / 2 - 1, S / 2 - 1, S * 0.17));
-    fillShape(px, S, WHITE, sdRoundRect(c, cy, S * 0.30 * k, S * 0.20 * k, S * 0.06 * k));
-    fillShape(px, S, WHITE, sdRoundRect(c - S * 0.10 * k, cy - S * 0.23 * k, S * 0.11 * k, S * 0.06 * k, S * 0.025 * k));
-    fillShape(px, S, BLUE, sdCircle(c, cy, S * 0.125 * k));
-    fillShape(px, S, WHITE, sdCircle(c, cy, S * 0.06 * k));
-    if (withText) drawDigits(px, S, String(metres), c, S * 0.76, S * 0.30, S * 0.80, WHITE);
+    if (!withText) {
+        blitIcon(px, S, icon, data.w, data.h, 0, 0, S, S);
+        return px;
+    }
+    const RED_PILL = [215, 32, 38], WHITE = [255, 255, 255];
+    const iconS = Math.round(S * 0.70);
+    const ix = Math.round((S - iconS) / 2);
+    blitIcon(px, S, icon, data.w, data.h, ix, 0, iconS, iconS);
+    fillShape(px, S, WHITE, sdRoundRect(S / 2, S * 0.83, S * 0.45, S * 0.165, S * 0.11));
+    fillShape(px, S, RED_PILL, sdRoundRect(S / 2, S * 0.83, S * 0.43, S * 0.145, S * 0.095));
+    drawDigits(px, S, String(metres), S / 2, S * 0.83, S * 0.23, S * 0.74, WHITE);
     return px;
 }
 
 const alertCache = new Map();
-function alertPixels(S, metres) {
-    const key = S + '@' + (metres === null || metres === undefined ? '' : metres);
+function alertPixels(S, metres, kind) {
+    const k = kind || 'penalty';
+    const key = k + '@' + S + '@' + (metres === null || metres === undefined ? '' : metres);
     if (!alertCache.has(key)) {
         if (alertCache.size > 60) alertCache.clear();
-        alertCache.set(key, drawAlert(S, metres));
+        alertCache.set(key, drawAlert(S, metres, k));
     }
     return alertCache.get(key);
 }
@@ -667,8 +719,8 @@ function applyAlertLayers(want) {
             if (!ref) { renderer.error = 'cluster-render client refused the ' + k + ' layer'; return; }
             L = alertLayers[k] = { ref, size: w.size, x: w.x, y: w.y, key: null, visible: false, guide: w.guide };
         }
-        const key = String(w.metres === null || w.metres === undefined ? '' : w.metres);
-        if (L.key !== key) { cr.pixels(L.ref, null, alertPixels(w.size, w.metres)); L.key = key; }
+        const key = (w.kind || '') + ':' + (w.metres === null || w.metres === undefined ? '' : w.metres);
+        if (L.key !== key) { cr.pixels(L.ref, null, alertPixels(w.size, w.metres, w.kind)); L.key = key; }
         if (L.x !== w.x || L.y !== w.y) { cr.set(L.ref, { x: w.x, y: w.y }); L.x = w.x; L.y = w.y; }
         if (L.guide !== w.guide) { cr.set(L.ref, { guide_hold: w.guide }); L.guide = w.guide; }
         if (!L.visible) { cr.set(L.ref, { visible: true, opacity: 1 }); L.visible = true; }
@@ -861,8 +913,9 @@ function decideSigns(ctrl, nativeState, nativeFresh, now) {
     /* camera ahead (VietMap HUD bridge): icon beside the sign on the cluster map; on the HUD with the metres */
     const alert = d.on && vmhudFresh && vmhud.connected && vmhud.alert && !placing ? vmhud.alert : null;
     const alertOk = renderer.installed !== false && !!alert;
-    const mapAlert = Object.assign({ visible: alertOk && wantMap && clusterSurface && !onPanel, guide: guideHold, metres: null }, g.mapAlert);
-    const hudAlert = Object.assign({ visible: alertOk && wantHud && woc.hud, guide: guideHold, metres: alert ? alertMetres(alert.dist) : null }, g.hudAlert);
+    const alertKind = alert ? vmHud.alertKind(alert) : null;
+    const mapAlert = Object.assign({ visible: alertOk && wantMap && clusterSurface && !onPanel, guide: guideHold, metres: null, kind: alertKind }, g.mapAlert);
+    const hudAlert = Object.assign({ visible: alertOk && wantHud && woc.hud, guide: guideHold, metres: alert ? alertMetres(alert.dist) : null, kind: alertKind }, g.hudAlert);
 
     let why = '';
     if (!d.on) why = 'off in the app';
@@ -1077,7 +1130,7 @@ function run() {
 
         const statusKey = JSON.stringify([
             sentView, fps, nativeFresh ? native.shown : 0, nativeFresh ? native.layer : '', nativeFresh ? native.aux_shown : 0,
-            lastSignSummary, s.over, s.source, vmhud.connected, vmhud.limit, s.hudAlert.metres, s.mapAlert.visible, s.hudAlert.visible, vmhud.bleState, vmhud.bleDetail, vmhud.usbDev,
+            lastSignSummary, s.over, s.source, vmhud.connected, vmhud.limit, s.hudAlert.metres, s.mapAlert.kind, s.mapAlert.visible, s.hudAlert.visible, vmhud.bleState, vmhud.bleDetail, vmhud.usbDev,
             vmc.on, vmc.running, vmc.error, navInfo.state, navInfo.last,
         ]);
         if (statusKey !== lastStatusKey || now - lastWriteAt >= 950) {

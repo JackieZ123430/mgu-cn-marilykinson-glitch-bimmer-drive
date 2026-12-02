@@ -431,7 +431,7 @@ async function runIntegration() {
     // Pre-populate leftover stale file in compatDir to verify ensureCompatSymlink replaces leftover directory cleanly
     fs.writeFileSync(path.join(compatDir, 'status.json'), '{}');
 
-    fs.writeFileSync(path.join(appRoot, 'source/javascript/kit/app-spec.json'), JSON.stringify({ id: 'bimmer_drive', version: '1.2.0' }));
+    fs.writeFileSync(path.join(appRoot, 'source/javascript/kit/app-spec.json'), JSON.stringify({ id: 'bimmer_drive', version: '1.2.1' }));
     fs.writeFileSync(path.join(anhRoot, 'source/javascript/kit/app-spec.json'), JSON.stringify({ id: 'anh_dai_dien', version: '1.0.3' }));
     fs.writeFileSync(path.join(wocRun, 'status.json'), JSON.stringify({ state: 'starting', reason: 'under an alert on the cluster', target: 'map', cluster: 1, hud: 1, hud_state: 'showing', hide_bmw_guidance: 1 }));
 
@@ -591,7 +591,7 @@ setInterval(() => {
     await sleep(400);
 
     const st0 = JSON.parse(fs.readFileSync(path.join(runDir, 'status.json'), 'utf8'));
-    ok(st0.version === '1.2.0' && st0.shown.indexOf('map') >= 0, 'v1.2.0 coordinator renders map layer while waze-on-cluster is suspended');
+    ok(st0.version === '1.2.1' && st0.shown.indexOf('map') >= 0, 'v1.2.1 coordinator renders map layer while waze-on-cluster is suspended');
     ok(st0.phone === undefined && st0.pairing === undefined && st0.port === undefined && st0.firewall === undefined && st0.screen === undefined,
         'status.json omits obsolete phone, pairing, port, firewall, and screen fields');
     ok(selectedAdapter === '/org/bluez/hci1' && seenAliasWrites.length === 0, 'dbus-bluez-hud prefers secondary hci1 over hci0 and never renames Adapter1.Alias');
@@ -599,7 +599,7 @@ setInterval(() => {
     ok(fullHudReply.toString('utf8').indexOf('MODEL:H1N,HW:1.0,FW:1.0,PROTOCOL:2.2.2') >= 0, 'dbus-bluez-hud emits chunked PropertiesChanged HUDInfo reply over D-Bus');
     ok(st0.vmhud && st0.vmhud.connected === true && st0.vmhud.bleState === 'advertising' && st0.vmhud.bleDetail === 'hci1 ok' && st0.vmhud.limit === 80 && st0.limit === 80 && st0.source === 'vmhud',
         'Live BlueZ GATT VietMap HUD connection updates cluster sign to 80 km/h with source=vmhud');
-    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.2.0', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
+    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.2.1', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
 
     // Test ESP32 USB Serial Bridge: must IGNORE BMW internal ttyACM0 (no allowlisted idVendor) and ACCEPT ESP32 VID 303a
     const mockSysTty = path.join(tmp, 'sys-tty');
@@ -636,14 +636,44 @@ setInterval(() => {
     ok(VH.alertHint({ type: 1, dist: 397, speed: null }) === 'Camera giám sát' && VH.alertHint({ type: 1, dist: 200, speed: 60 }) === 'Camera tốc độ 60', 'alertHint: type 1 is a surveillance camera, a tuple with a speed is a speed camera');
     ok(VH.alertHint(null) === null && VH.alertHint({ type: 3, dist: 50, speed: null }) === 'Cảnh báo loại 3' && VH.camTypeHint(1) === null, 'alertHint: no alert gives no hint, unseen types are named by number');
     ok(VH.alertHint(VH.splitCams([[1, 34464, 0], [0, 100, 60]]).alert) === null, 'alertHint: "nothing ahead" (34464) is not called a camera');
+    ok(VH.alertKind({ type: 1, dist: 200, speed: null }) === 'penalty'
+        && VH.alertKind({ type: 1, dist: 200, speed: 60 }) === 'speed'
+        && VH.alertKind({ type: 1, dist: 200, speed: null, kind: 'traffic' }) === 'traffic'
+        && VH.alertKind({ type: 1, dist: 200, speed: null, kind: 'ai' }) === 'ai'
+        && VH.alertKind(null) === null,
+        'alertKind maps camera alerts cleanly across penalty, traffic, speed, ai, and null');
+    ok(VH.alertHint({ type: 1, dist: 200, speed: null, kind: 'traffic' }) === 'Camera giám sát'
+        && VH.alertHint({ type: 1, dist: 200, speed: null, kind: 'penalty' }) === 'Camera phạt nguội'
+        && VH.alertHint({ type: 1, dist: 200, speed: null, kind: 'ai' }) === 'Camera AI',
+        'alertHint uses Vietnamese labels when kind is explicit');
     {
         const drive = VH.splitCams([[1, 0x018d, 0], [0, 100, 60]]);
         ok(drive.limit === 60 && drive.alert.dist === 397 && drive.alert.speed === null && VH.alertHint(drive.alert) === 'Camera giám sát', 'splitCams: the frame seen while driving (01018d00 0000643c) is sign 60 + a camera in 397 m');
     }
     ok(VH.splitCams(undefined).known === false && VH.splitCams([]).limit === null, 'splitCams: an old bridge without cams is told apart from an empty list');
     ok(BD.alertMetres(347) === 350 && BD.alertMetres(4) === 10 && BD.alertMetres(1234) === 1250 && BD.alertMetres(0) === null, 'alertMetres rounds to 10 m below 1 km and 50 m above');
-    const pxAl = BD.drawAlert(80, 350), pxAlIcon = BD.drawAlert(128, null);
-    ok(pxAl.length === 80 * 80 * 4 && pxAlIcon.length === 128 * 128 * 4 && pxAl[(40 * 80 + 40) * 4 + 3] === 255 && pxAl[3] === 0, 'drawAlert draws an opaque plate with clear corners');
+    const pxPen = BD.drawAlert(128, null, 'penalty');
+    const pxTraf = BD.drawAlert(128, null, 'traffic');
+    const pxSpd = BD.drawAlert(128, null, 'speed');
+    const pxAi = BD.drawAlert(128, null, 'ai');
+    const pxHudPen = BD.drawAlert(80, 350, 'penalty');
+    const pxHudTraf = BD.drawAlert(80, 350, 'traffic');
+    ok(pxHudPen.length === 80 * 80 * 4 && pxPen.length === 128 * 128 * 4
+        && pxHudPen[3] === 0 && pxPen[3] === 0
+        && pxPen[(64 * 128 + 64) * 4 + 3] === 255 && pxHudPen[(28 * 80 + 40) * 4 + 3] === 255,
+        'drawAlert renders opaque VietMap Live round icons with clear corners');
+    ok(!pxPen.equals(pxTraf) && !pxPen.equals(pxSpd) && !pxPen.equals(pxAi) && !pxTraf.equals(pxSpd) && !pxHudPen.equals(pxHudTraf),
+        'drawAlert produces distinct authentic pixel buffers for penalty, traffic, speed, and ai cameras');
+    {
+        const pillO = (Math.round(80 * 0.83) * 80 + 20) * 4;
+        let hasRedPill = false, hasWhiteDigit = false;
+        for (let x = 20; x <= 60; x++) {
+            const o = (Math.round(80 * 0.83) * 80 + x) * 4;
+            if (pxHudPen[o + 3] === 255 && pxHudPen[o] > 180 && pxHudPen[o + 1] < 60 && pxHudPen[o + 2] < 60) hasRedPill = true;
+            if (pxHudPen[o + 3] === 255 && pxHudPen[o] > 230 && pxHudPen[o + 1] > 230 && pxHudPen[o + 2] > 230) hasWhiteDigit = true;
+        }
+        ok(pxHudPen[pillO + 3] === 255 && hasRedPill && hasWhiteDigit, 'HUD drawAlert draws crisp red distance pill with white digits');
+    }
     // The BLE name VietMap Live 3.4.5 lists AND connects over BLE GATT (measured on a phone)
     ok(VH.ADV_NAME === 'vietmap-HUD_V3(BLE)', 'bridge advertises the name VietMap Live connects to over BLE');
 
@@ -685,10 +715,11 @@ setInterval(() => {
     // Verify component.json files exist on disk and obsolete OCR files are removed
     const comp = JSON.parse(fs.readFileSync(path.join(__dirname, '../tools/bimmer-drive/component.json'), 'utf8'));
     const compFiles = comp.files.map((f) => f.path);
-    ok(comp.version === '1.2.0'
+    ok(comp.version === '1.2.1'
+        && compFiles.indexOf('alert-icons.json') >= 0
         && compFiles.every((f) => fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f)))
         && ['signread.js', 'jpeg.js', 'digit-templates.json'].every((f) => compFiles.indexOf(f) < 0 && !fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f))),
-        'component.json v1.2.0 lists only existing files and omits removed OCR files');
+        'component.json v1.2.1 lists alert-icons.json and only existing files, omitting removed OCR files');
 
     const sockPath = path.join(runDir, 'app', 'ctl.sock');
     ok(fs.existsSync(sockPath), 'Unix control socket ctl.sock created');

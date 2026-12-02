@@ -64,7 +64,21 @@ function readUsbVendor(devName, sysTtyDir) {
 }
 
 /**
- * What to call an alert (splitCams' { type, dist, speed }) in the app's report.
+ * Map a VietMap HUD camera alert ({ type, dist, speed, kind? }) to one of the baked VietMap Live
+ * icon variants: 'penalty' (phạt nguội), 'traffic' (giám sát / vượt đèn đỏ), 'speed' (tốc độ), 'ai'.
+ * Note: H1N/H1AS/H2AS PROTOCOL:2.2.2 cmd 0x01 only emits type = 1 for all camera alerts (never
+ * separating traffic vs penalty cameras); only a non-zero speed identifies a speed camera over cmd 0x01.
+ */
+const ALERT_KINDS = ['penalty', 'traffic', 'speed', 'ai'];
+function alertKind(alert) {
+    if (!alert || !Number.isInteger(alert.type)) return null;
+    if (typeof alert.kind === 'string' && ALERT_KINDS.indexOf(alert.kind) >= 0) return alert.kind;
+    if (alert.speed) return 'speed';
+    return 'penalty';
+}
+
+/**
+ * What to call an alert (splitCams' { type, dist, speed, kind? }) in the app's report.
  * Known from one drive (2026-11-29, VietMap Live 3.4.5, ~15 alerts): every one was type 1 with speed 0, on a
  * route the driver recalls as having surveillance cameras only, no speed cameras. So type 1 without a speed is
  * called a surveillance camera; a tuple that carries a speed is taken for a speed camera (not seen yet); any
@@ -72,6 +86,10 @@ function readUsbVendor(devName, sysTtyDir) {
  */
 function alertHint(alert) {
     if (!alert || !Number.isInteger(alert.type)) return null;
+    if (alert.kind === 'traffic') return 'Camera giám sát';
+    if (alert.kind === 'penalty') return 'Camera phạt nguội';
+    if (alert.kind === 'ai') return 'Camera AI';
+    if (alert.kind === 'speed') return alert.speed ? 'Camera tốc độ ' + alert.speed : 'Camera tốc độ';
     if (alert.speed) return 'Camera tốc độ ' + alert.speed;
     if (alert.type === 1) return 'Camera giám sát';
     return 'Cảnh báo loại ' + alert.type;
@@ -500,6 +518,7 @@ module.exports = {
     createRawFilter,
     splitCams,
     alertHint,
+    alertKind,
     CAM_NONE_DIST,
     HUD_INFO_STR,
     USB_BRIDGE_VIDS,
