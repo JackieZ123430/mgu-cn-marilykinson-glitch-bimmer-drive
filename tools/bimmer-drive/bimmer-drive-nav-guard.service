@@ -1,0 +1,12 @@
+# Boot guard for navcontroller LD_PRELOAD custom icon hook
+[Unit]
+Description=bimmer-drive NavController LD_PRELOAD Boot Guard
+DefaultDependencies=no
+RequiresMountsFor=/var/opt/bimmer-drive
+Before=navcontroller.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=10
+ExecStart=/bin/sh /var/opt/bimmer-drive/current/nav-guard.sh

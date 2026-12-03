@@ -11,7 +11,7 @@
         "ID7"
       ],
       "requires": {
-        "bimmer-drive": "1.3.2",
+        "bimmer-drive": "1.3.3",
         "idrive7-renderd": "2.1.7",
         "mgu-inputgate": "1.0.0"
       },

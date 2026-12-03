@@ -14,6 +14,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const oemIcons = require('./oem-icons');
 
 const SLI_REFRESH_MS = 1000;
 const SLI_FILE_REFRESH_MS = 1500;
@@ -58,6 +59,10 @@ const ALERT_KIND_ICON = {
     ai: NAV_ICON_IDS.enforce,
     redlight: NAV_ICON_IDS.trafficLight,
     traffic_light: NAV_ICON_IDS.trafficLight,
+    tl_red: NAV_ICON_IDS.trafficLight,
+    tl_yellow: NAV_ICON_IDS.trafficLight,
+    tl_green: NAV_ICON_IDS.trafficLight,
+    tl_red_yellow: NAV_ICON_IDS.trafficLight,
     residential: NAV_ICON_IDS.school,
     residential_out: NAV_ICON_IDS.school,
     school: NAV_ICON_IDS.school,
@@ -208,12 +213,23 @@ function buildAdasPayloads(limitKmh, nextKmh, nextDistM, seq) {
     };
 }
 
-function buildSpeedCameraEor(uid, alert, speedKmh) {
+function selectGuidingStep(distM) {
+    const d = Number(distM) || 0;
+    if (d <= 150) return 'GS31';
+    if (d <= 400) return 'GS2';
+    return 'GS1';
+}
+
+function buildSpeedCameraEor(uid, alert, speedKmh, opts) {
     const distM = Math.max(10, Math.min(30000, Math.round(Number(alert && alert.dist) || 300)));
     const baseText = (alert && alert.label) ? String(alert.label) : 'Camera phía trước';
     const text = baseText + (alert && alert.speed ? ' ' + alert.speed + ' km/h' : '');
     const mps = Math.max(5, Number.isFinite(Number(speedKmh)) && Number(speedKmh) > 0 ? Number(speedKmh) / 3.6 : 50 / 3.6);
     const idStr = String(uid);
+    const useCustom = !!(opts && opts.customIcons);
+    const iconId = useCustom
+        ? ('BMDRV_' + oemIcons.canonicalIconName(alert && alert.kind))
+        : resolveAlertIconId(alert && alert.kind);
 
     return {
         eors: [{
@@ -227,12 +243,12 @@ function buildSpeedCameraEor(uid, alert, speedKmh) {
                 travelTime: Math.max(1, Math.round(distM / mps)),
                 travelTimeDelay: 0,
                 trafficSegmentsInfo: { overview: [], segments: [] },
-                guidingStep: 'GS0',
+                guidingStep: selectGuidingStep(distM),
                 speedLimitAssistInfo: { nil: 'NO_VALUE' },
                 combinedManeuverType: 'SINGLE',
                 maneuverRestriction: 'NONE',
                 speedCameraInfo: {
-                    cameraIcon: { valid: true, id: resolveAlertIconId(alert && alert.kind), url: '', cache: false, variant: 'NOT_USED' },
+                    cameraIcon: { valid: true, id: iconId, url: '', cache: false, variant: 'NOT_USED' },
                     endCameraIcon: { valid: false, id: '', url: '', cache: false, variant: 'NOT_USED' },
                 },
             },
@@ -266,6 +282,19 @@ function createOemBridge(opts) {
     const hub = o.someipHub;
     const log = o.log || (() => {});
     const sliFile = o.sliFile || path.join(o.run || '/run/bimmer-drive', 'sli');
+    const navEnvFile = o.navEnvFile || '/run/bimmer-drive-nav.env';
+    const iconsDir = o.iconsDir || path.join(o.run || '/run/bimmer-drive', 'icons');
+    let lastCustomCheck = -5000;
+    let cachedCustomIcons = false;
+    function isCustomIconsActive(now) {
+        if (o.customIcons !== undefined) return !!o.customIcons;
+        const t = now || Date.now();
+        if (t - lastCustomCheck >= 3000) {
+            lastCustomCheck = t;
+            try { cachedCustomIcons = fs.existsSync(navEnvFile); } catch (e) { cachedCustomIcons = false; }
+        }
+        return cachedCustomIcons;
+    }
 
     const st = {
         active: false,
@@ -282,6 +311,7 @@ function createOemBridge(opts) {
         alertDist: null,
         alertPushes: 0,
         extGuiding: false,
+        customIcons: isCustomIconsActive(Date.now()),
         country: null,
         countryCode: null,
         countryPushes: 0,
@@ -386,6 +416,10 @@ function createOemBridge(opts) {
                     });
                 } catch (e) {}
                 log('oem: ProjectedModeGuiding 0xfb35 proxy ready (up=' + st.pmgUp + ')');
+                if (isCustomIconsActive(Date.now())) {
+                    st.customIcons = true;
+                    try { oemIcons.ensureCoreIcons(iconsDir); } catch (e) {}
+                }
             }).catch((e) => {
                 st.pmgError = String((e && e.message) || e).slice(0, 140);
                 log('oem: ProjectedModeGuiding 0xfb35 init: ' + st.pmgError);
@@ -436,9 +470,22 @@ function createOemBridge(opts) {
         });
     }
 
+    function prepareCustomIcon(kind, now) {
+        const custom = isCustomIconsActive(now);
+        st.customIcons = custom;
+        if (!custom) return false;
+        try {
+            oemIcons.ensureIconFile(iconsDir, kind);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
     function sendAddAlert(uid, alert, speedKmh, extBusy, sig, distM, now) {
         pmgBusy = true;
-        const eor = buildSpeedCameraEor(uid, alert, speedKmh);
+        const useCustom = prepareCustomIcon(alert && alert.kind, now);
+        const eor = buildSpeedCameraEor(uid, alert, speedKmh, { customIcons: useCustom });
         const step = () => {
             if (!extBusy && !ownGuidanceActive) {
                 return hub.nativeTick(() => pmgPx.callMethod('setGuidanceState', {
@@ -471,7 +518,8 @@ function createOemBridge(opts) {
 
     function sendUpdateAlert(uid, alert, speedKmh, extBusy, sig, distM, now) {
         pmgBusy = true;
-        const eor = buildSpeedCameraEor(uid, alert, speedKmh);
+        const useCustom = prepareCustomIcon(alert && alert.kind, now);
+        const eor = buildSpeedCameraEor(uid, alert, speedKmh, { customIcons: useCustom });
         hub.nativeTick(() => pmgPx.callMethod('updateEventsOnRoute', eor)).then(() => {
             pmgBusy = false;
             activeAlertDist = distM;
@@ -695,6 +743,7 @@ module.exports = {
     encodeLimitEnum,
     encodeProfileEnum,
     buildAdasPayloads,
+    selectGuidingStep,
     buildSpeedCameraEor,
     enumKeyByValue,
     resolveSysInfoEnums,

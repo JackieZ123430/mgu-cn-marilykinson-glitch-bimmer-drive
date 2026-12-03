@@ -29,7 +29,7 @@ const vmHud = require('./vm-hud');
 const dbusBluezHud = require('./dbus-bluez-hud');
 const oemBridge = require('./oem-bridge');
 
-const VERSION = '1.3.2';
+const VERSION = '1.3.3';
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
 
 const CFG = {
@@ -992,6 +992,15 @@ function tlLabel(color) {
     return 'Đèn giao thông';
 }
 
+function tlAlertKind(color) {
+    const c = Number(color);
+    if (c === 1) return 'tl_red';
+    if (c === 2) return 'tl_yellow';
+    if (c === 3) return 'tl_green';
+    if (c === 4) return 'tl_red_yellow';
+    return 'traffic_light';
+}
+
 function decideSigns(ctrl, nativeState, nativeFresh, now) {
     const d = Object.assign({}, ctrl.signDesired);
     if (d.place !== 'map' && d.place !== 'oem_plus') d.place = 'oem';
@@ -1080,7 +1089,7 @@ function decideSigns(ctrl, nativeState, nativeFresh, now) {
             dist: alert.dist || null,
             speed: alert.speed || null,
         } : (tlFresh ? {
-            kind: 'traffic_light',
+            kind: tlAlertKind(tlFresh.color),
             label: tlLabel(tlFresh.color),
             dist: tlFresh.dist,
             speed: null,
@@ -1140,6 +1149,7 @@ function run() {
     let pictures = null, picturesAt = 0, fps = 0;
     let ctlServer = null, ctlBoundOwner = '';
     let adasGuardConfirmed = false;
+    let navGuardConfirmed = false;
 
     const mirror = wocMirror.createMirror({
         run: CFG.run, grabber: CFG.grabber, systemctl: CFG.systemctl, wocDir: CFG.wocDir, wayland: CFG.wayland, log,
@@ -1308,6 +1318,15 @@ function run() {
                 const gsPath = path.join(CFG.state, 'adas-guard.state');
                 if (fs.existsSync(gsPath) && String(readText(gsPath) || '').trim() !== '0') {
                     writeAtomic(gsPath, '0\n', 0o644);
+                }
+            } catch (e) {}
+        }
+        if (oemSt && oemSt.pmgUp && !navGuardConfirmed) {
+            navGuardConfirmed = true;
+            try {
+                const ngsPath = path.join(CFG.state, 'nav-guard.state');
+                if (fs.existsSync(ngsPath) && String(readText(ngsPath) || '').trim() !== '0') {
+                    writeAtomic(ngsPath, '0\n', 0o644);
                 }
             } catch (e) {}
         }
@@ -1571,6 +1590,16 @@ function deactivate() {
     const hadWoc = mirror.deactivate();
     try { fs.unlinkSync(path.join(CFG.run, 'sli')); } catch (e) {}
     try { fs.unlinkSync('/run/bimmer-drive-adas.env'); } catch (e) {}
+    try { fs.unlinkSync('/run/bimmer-drive-nav.env'); } catch (e) {}
+    try {
+        const iconsDir = path.join(CFG.run, 'icons');
+        if (fs.existsSync(iconsDir)) {
+            fs.readdirSync(iconsDir).forEach((f) => {
+                try { fs.unlinkSync(path.join(iconsDir, f)); } catch (e) {}
+            });
+            try { fs.rmdirSync(iconsDir); } catch (e) {}
+        }
+    } catch (e) {}
     process.stdout.write(JSON.stringify({ status: 'deactivated (woc=' + hadWoc + ')' }) + '\n');
 }
 
@@ -1591,7 +1620,7 @@ if (require.main === module) {
 
 module.exports = {
     VERSION, CFG, SIZES, OEM_SIZES, OEM_PANEL_CENTER, OEM_HUD_CENTER, BLINK, drawSign, drawAlert, alertMetres, configLine, auxLine, arLine, geometry, wocStatus,
-    vmhud, decideSigns, tlLabel, camState, readControlState, run, deactivate,
+    vmhud, decideSigns, tlLabel, tlAlertKind, camState, readControlState, run, deactivate,
     _reset: () => {
         appCache = null; appScanAt = 0; anhCache = null; anhScanAt = 0;
         appRun.dir = null; appRun.checkedAt = 0; appRun.proc = null; appRun.procAt = 0;
