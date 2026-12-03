@@ -1,7 +1,7 @@
 {
   "id": "bimmer-drive",
   "kind": "tool",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "title": "Trợ thủ Camera & VietMap",
   "description": "Dịch vụ gốc hợp nhất cho Camera xi nhan, Camera trước AR dẫn đường, Biển báo tốc độ & cảnh báo camera VietMap HUD (USB/BLE) / KAFAS / Bản đồ BMW (kèm biển --- chuẩn hãng) và Đưa màn giữa lên đồng hồ; đồng thời kích hoạt MGU Studio theo yêu cầu (0 MB RAM khi không mở).",
   "license": "GPL-3.0-or-later",
@@ -59,6 +59,14 @@
       "mode": "0755"
     },
     {
+      "path": "libbimmer-sli.so",
+      "mode": "0755"
+    },
+    {
+      "path": "adas-guard.sh",
+      "mode": "0755"
+    },
+    {
       "path": "NOTICE.md",
       "mode": "0644"
     },
@@ -82,6 +90,9 @@
   "units": [
     {
       "name": "bimmer-drive.service"
+    },
+    {
+      "name": "bimmer-drive-adas-guard.service"
     }
   ],
   "enable": [
@@ -95,6 +106,11 @@
       "unit": "waze-on-cluster.service",
       "name": "bimmer-drive.conf",
       "from": "woc-dropin.conf"
+    },
+    {
+      "unit": "HBAdasMgu.service",
+      "name": "bimmer-drive.conf",
+      "from": "adas-dropin.conf"
     }
   ],
   "recmgr": [

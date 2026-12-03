@@ -26,6 +26,76 @@ const COUNTRY_CODES = {
     us: 0x5553,
 };
 
+function hexLE32(n) {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE((Number(n) || 0) >>> 0, 0);
+    return b.toString('hex');
+}
+
+function makeNavIconId(group, index) {
+    return 'ABXX000000000000000018000000' + hexLE32(index) + hexLE32(group) + '00000000000000000000000000000000';
+}
+
+const NAV_ICON_IDS = {
+    enforce: makeNavIconId(4, 194),
+    trafficLight: makeNavIconId(4, 181),
+    school: makeNavIconId(4, 190),
+    roadwork: makeNavIconId(4, 171),
+    noEntry: makeNavIconId(4, 168),
+    bump: makeNavIconId(4, 160),
+    warning: makeNavIconId(4, 191),
+};
+
+const ALERT_KIND_ICON = {
+    penalty: NAV_ICON_IDS.enforce,
+    camera: NAV_ICON_IDS.enforce,
+    speed_cam: NAV_ICON_IDS.enforce,
+    mobile_cam: NAV_ICON_IDS.enforce,
+    avg_speed: NAV_ICON_IDS.enforce,
+    speed: NAV_ICON_IDS.enforce,
+    traffic: NAV_ICON_IDS.enforce,
+    checkpoint: NAV_ICON_IDS.enforce,
+    ai: NAV_ICON_IDS.enforce,
+    redlight: NAV_ICON_IDS.trafficLight,
+    traffic_light: NAV_ICON_IDS.trafficLight,
+    residential: NAV_ICON_IDS.school,
+    residential_out: NAV_ICON_IDS.school,
+    school: NAV_ICON_IDS.school,
+    res_in: NAV_ICON_IDS.school,
+    res_out: NAV_ICON_IDS.school,
+    roadwork: NAV_ICON_IDS.roadwork,
+    toll: NAV_ICON_IDS.roadwork,
+    toll_etc: NAV_ICON_IDS.roadwork,
+    no_overtake: NAV_ICON_IDS.noEntry,
+    no_overtake_out: NAV_ICON_IDS.noEntry,
+    restricted: NAV_ICON_IDS.noEntry,
+    no_turn: NAV_ICON_IDS.noEntry,
+    no_pass_in: NAV_ICON_IDS.noEntry,
+    no_pass_out: NAV_ICON_IDS.noEntry,
+    no_park_stop: NAV_ICON_IDS.noEntry,
+    no_park_odd: NAV_ICON_IDS.noEntry,
+    no_park_even: NAV_ICON_IDS.noEntry,
+    no_park: NAV_ICON_IDS.noEntry,
+    no_entry: NAV_ICON_IDS.noEntry,
+    no_entry_no_left: NAV_ICON_IDS.noEntry,
+    no_entry_no_right: NAV_ICON_IDS.noEntry,
+    no_left: NAV_ICON_IDS.noEntry,
+    no_left_no_right: NAV_ICON_IDS.noEntry,
+    no_left_uturn: NAV_ICON_IDS.noEntry,
+    no_right: NAV_ICON_IDS.noEntry,
+    no_right_uturn: NAV_ICON_IDS.noEntry,
+    no_uturn_left: NAV_ICON_IDS.noEntry,
+    no_uturn_right: NAV_ICON_IDS.noEntry,
+    bump: NAV_ICON_IDS.bump,
+    railway: NAV_ICON_IDS.bump,
+    crossing: NAV_ICON_IDS.bump,
+};
+
+function resolveAlertIconId(kind) {
+    const k = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
+    return (k && ALERT_KIND_ICON[k]) || NAV_ICON_IDS.warning;
+}
+
 function enumKeyByValue(db, typeName, numVal) {
     const types = (db && db.datatypes) || {};
     const dt = types[typeName];
@@ -162,7 +232,7 @@ function buildSpeedCameraEor(uid, alert, speedKmh) {
                 combinedManeuverType: 'SINGLE',
                 maneuverRestriction: 'NONE',
                 speedCameraInfo: {
-                    cameraIcon: { valid: false, id: '', url: '', cache: false, variant: 'NOT_USED' },
+                    cameraIcon: { valid: true, id: resolveAlertIconId(alert && alert.kind), url: '', cache: false, variant: 'NOT_USED' },
                     endCameraIcon: { valid: false, id: '', url: '', cache: false, variant: 'NOT_USED' },
                 },
             },
@@ -471,6 +541,23 @@ function createOemBridge(opts) {
         });
     }
 
+    function syncSliFile(lim, nxt, ndist, wantCountry, t) {
+        if (lim || wantCountry) {
+            const fKey = 'cur=' + (lim || 0) + ' next=' + (nxt || 0) + ' dist=' + (ndist || 0)
+                + ' country=' + (wantCountry ? wantCountry.toUpperCase() : '-') + '\n';
+            if (fKey !== sliFileKey || t - lastSliFileAt >= SLI_FILE_REFRESH_MS) {
+                try {
+                    writeAtomic(sliFile, fKey);
+                    sliFileKey = fKey;
+                    lastSliFileAt = t;
+                } catch (e) {}
+            }
+        } else if (sliFileKey) {
+            removeFile(sliFile);
+            sliFileKey = '';
+        }
+    }
+
     function update(want, now) {
         if (stopped) return;
         const w = want || {};
@@ -482,10 +569,7 @@ function createOemBridge(opts) {
         st.active = active;
 
         if (!needAdas) {
-            if (sliFileKey) {
-                removeFile(sliFile);
-                sliFileKey = '';
-            }
+            syncSliFile(0, 0, 0, null, t);
             if (sliSentLimit !== null) {
                 pushAdas(null, null, 0, t);
                 sliSentLimit = null;
@@ -516,10 +600,7 @@ function createOemBridge(opts) {
         }
 
         if (!active) {
-            if (sliFileKey) {
-                removeFile(sliFile);
-                sliFileKey = '';
-            }
+            syncSliFile(0, 0, 0, wantCountry, t);
             if (sliSentLimit !== null) {
                 pushAdas(null, null, 0, t);
                 sliSentLimit = null;
@@ -536,26 +617,13 @@ function createOemBridge(opts) {
         const nxt = roundLimit5(w.sliNext) || null;
         const ndist = w.sliNextDist ? Math.max(0, Math.round(Number(w.sliNextDist))) : 0;
 
+        syncSliFile(lim, nxt, ndist, wantCountry, t);
         if (lim) {
-            const fKey = 'cur=' + lim + ' next=' + (nxt || 0) + ' dist=' + ndist + '\n';
-            if (fKey !== sliFileKey || t - lastSliFileAt >= SLI_FILE_REFRESH_MS) {
-                try {
-                    writeAtomic(sliFile, fKey);
-                    sliFileKey = fKey;
-                    lastSliFileAt = t;
-                } catch (e) {}
-            }
             if (lim !== sliSentLimit || nxt !== sliSentNext || t - lastSliAt >= SLI_REFRESH_MS) {
                 pushAdas(lim, nxt, ndist, t);
             }
-        } else {
-            if (sliFileKey) {
-                removeFile(sliFile);
-                sliFileKey = '';
-            }
-            if (sliSentLimit !== null) {
-                pushAdas(null, null, 0, t);
-            }
+        } else if (sliSentLimit !== null) {
+            pushAdas(null, null, 0, t);
         }
 
         /* 2. Camera / Red-Light Alert Injection (`0xfb35`) */
@@ -631,6 +699,9 @@ module.exports = {
     enumKeyByValue,
     resolveSysInfoEnums,
     buildSysInfoPayload,
+    makeNavIconId,
+    resolveAlertIconId,
+    NAV_ICON_IDS,
     COUNTRY_CODES,
     SLI_REFRESH_MS,
     ALERT_REFRESH_MS,

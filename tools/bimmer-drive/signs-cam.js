@@ -26,6 +26,7 @@ const TARGETS = {
     camera: { iface: 'de.bmw.environmentalmodel.SignRecognitionFrontCamera', broadcasts: ['TrafficSignRecognitionFrontCamera'] },
     speed: { iface: 'de.bmw.infotainment.vehicle.Vehicle2', attributes: { statusCarSpeed2: 's' } },
     map: { iface: 'de.bmw.dass.TrafficSignRecognition', broadcasts: ['TrafficSignRecognition'] },
+    tl: { iface: 'de.bmw.environmentalmodel.TrafficLightRecognitionFrontCameraLegacy', instances: '*', broadcasts: ['RecognitionTrafficLightCamera'] },
 };
 
 const MAP_NONE = 254, MAP_MAX_CLASS = 30, MAP_HOLD_KM = 1, MAP_STALE_MS = 10000;
@@ -121,10 +122,44 @@ function createState(opts) {
         holdMin: opts.holdMin || 15, parkMin: opts.parkMin || 3, confirmMs: opts.confirmMs || 8000,
         minLimit: Number.isFinite(opts.minLimit) && opts.minLimit >= 5 ? opts.minLimit : DEFAULT_MIN_LIMIT,
         limit: 0, low: 0, at: 0, km: 0, candidate: 0, candidateAt: 0, events: 0, signs: '', lastEventAt: 0,
-        speed: null, speedAt: 0, stillAt: 0, up: { camera: null, speed: null, map: null }, error: null, ready: false,
+        speed: null, speedAt: 0, stillAt: 0, up: { camera: null, speed: null, map: null, tl: null }, error: null, ready: false,
         odo: 0,
         map: { cls: null, limit: 0, low: 0, unit: null, match: null, next: null, nextLimit: 0, raw: null, at: 0, odo: 0, events: 0, quick: 0, periodic: false, error: null, ready: false },
+        tl: { ready: false, active: false, id: null, dist: null, color: null, status: null, arrow: null, quality: null, at: 0, events: 0, error: null },
     };
+}
+
+function onTrafficLight(st, v, now, log) {
+    if (!v || typeof v !== 'object') return;
+    if (!st.tl) {
+        st.tl = { ready: false, active: false, id: null, dist: null, color: null, status: null, arrow: null, quality: null, at: 0, events: 0, error: null };
+    }
+    const tl = st.tl;
+    tl.events++;
+    const id = Number(v.trafficLightID);
+    const dist = Number(v.trafficLightPositionX);
+    const color = Number(v.trafficLightColor);
+    const status = Number(v.trafficLightStatus);
+    const arrow = Number(v.trafficLightArrow);
+    const quality = Number(v.qualityRecognitionTrafficLight);
+    const valid = Number.isFinite(id) && id < 63
+        && Number.isFinite(dist) && dist > 0 && dist < 250
+        && Number.isFinite(color) && color < 15
+        && Number.isFinite(quality) && quality > 0 && quality < 15;
+    if (valid) {
+        const changed = !tl.active || tl.color !== color || tl.id !== id;
+        tl.active = true;
+        tl.id = id;
+        tl.dist = dist;
+        tl.color = color;
+        tl.status = Number.isFinite(status) ? status : null;
+        tl.arrow = Number.isFinite(arrow) ? arrow : null;
+        tl.quality = quality;
+        tl.at = now;
+        if (changed && log) log('tl: #' + id + ' color=' + color + ' status=' + status + ' dist=' + dist + 'm q=' + quality);
+    } else {
+        tl.active = false;
+    }
 }
 
 function onEvent(st, v, now, log) {
@@ -452,6 +487,25 @@ function start(st, o) {
     };
     if (o.map !== false) mapAttempt();
 
+    if (!st.tl) st.tl = { ready: false, active: false, id: null, dist: null, color: null, status: null, arrow: null, quality: null, at: 0, events: 0, error: null };
+    const tlAttempt = () => {
+        if (!binding) { setTimeout(tlAttempt, 5000); return; }
+        generateTarget(o, 'tl')
+            .then((cfg) => {
+                const inst = Object.keys((cfg && cfg.instances) || { 1: 1 })[0] || '1';
+                return nativeTick(() => binding.buildProxy(cfg, String(inst)).then((p) => p.init().then(() => p)));
+            })
+            .then((p) => {
+                held.push(p);
+                return nativeTick(() => {
+                    try { p.subscribeToAvailability((a) => { if (st.up.tl !== !!a) log('tl: ' + (a ? 'available' : 'not available')); st.up.tl = !!a; }); } catch (e) {}
+                }).then(() => nativeTick(() => p.subscribe({ name: 'RecognitionTrafficLightCamera', onReceive: (v) => { try { onTrafficLight(st, v, Date.now(), log); } catch (e) { log('tl: ' + e.message); } } })));
+            })
+            .then(() => { st.tl.ready = true; st.tl.error = null; log('tl: listening (0xd536)'); })
+            .catch((e) => { st.tl.error = String((e && e.message) || e).slice(0, 200); log('tl: ' + st.tl.error + ' (again in 60 s)'); setTimeout(tlAttempt, 60000); });
+    };
+    if (o.tl !== false && o.map !== false) tlAttempt();
+
     const emitNavChanged = () => {
         const cur = navOf(navValues, navTables);
         const s = JSON.stringify(cur);
@@ -653,7 +707,7 @@ function start(st, o) {
 }
 
 module.exports = {
-    mapPick, onMap, mapCurrent, MAP_NONE, DEFAULT_HOLD_KM, DEFAULT_MIN_LIMIT,
+    mapPick, onMap, mapCurrent, onTrafficLight, MAP_NONE, DEFAULT_HOLD_KM, DEFAULT_MIN_LIMIT,
     pick, createState, onEvent, onSpeed, current, speed, start, TARGETS,
     findInterfaces, pickFields, enumTables, maneuver, navOf, eventManeuver, queryRequest,
 };

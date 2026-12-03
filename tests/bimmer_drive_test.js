@@ -627,7 +627,7 @@ setInterval(() => {
     await sleep(400);
 
     const st0 = JSON.parse(fs.readFileSync(path.join(runDir, 'status.json'), 'utf8'));
-    ok(st0.version === '1.3.1' && st0.shown.indexOf('oem') >= 0 && st0.cluster_target === null && st0.geometry.place === 'oem', 'v1.3.1 coordinator uses native OEM injection without opening panel/hud overlays');
+    ok(st0.version === '1.3.2' && st0.shown.indexOf('oem') >= 0 && st0.cluster_target === null && st0.geometry.place === 'oem', 'v1.3.2 coordinator uses native OEM injection without opening panel/hud overlays');
     ok(st0.phone === undefined && st0.pairing === undefined && st0.port === undefined && st0.firewall === undefined && st0.screen === undefined,
         'status.json omits obsolete phone, pairing, port, firewall, and screen fields');
     ok(selectedAdapter === '/org/bluez/hci1' && seenAliasWrites.length === 0, 'dbus-bluez-hud prefers secondary hci1 over hci0 and never renames Adapter1.Alias');
@@ -635,7 +635,7 @@ setInterval(() => {
     ok(fullHudReply.toString('utf8').indexOf('MODEL:H1N,HW:1.0,FW:1.0,PROTOCOL:2.2.2') >= 0, 'dbus-bluez-hud emits chunked PropertiesChanged HUDInfo reply over D-Bus');
     ok(st0.vmhud && st0.vmhud.connected === true && st0.vmhud.bleState === 'advertising' && st0.vmhud.bleDetail === 'hci1 ok' && st0.vmhud.limit === 80 && st0.limit === 80 && st0.source === 'vmhud',
         'Live BlueZ GATT VietMap HUD connection updates cluster sign to 80 km/h with source=vmhud');
-    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.3.1', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
+    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.3.2', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
 
     // Test ESP32 USB Serial Bridge: must IGNORE BMW internal ttyACM0 (no allowlisted idVendor) and ACCEPT ESP32 VID 303a
     const mockSysTty = path.join(tmp, 'sys-tty');
@@ -845,12 +845,16 @@ setInterval(() => {
     // Verify component.json files exist on disk and obsolete OCR files are removed
     const comp = JSON.parse(fs.readFileSync(path.join(__dirname, '../tools/bimmer-drive/component.json'), 'utf8'));
     const compFiles = comp.files.map((f) => f.path);
-    ok(comp.version === '1.3.1'
+    ok(comp.version === '1.3.2'
         && compFiles.indexOf('alert-icons.json') >= 0
         && compFiles.indexOf('oem-bridge.js') >= 0
+        && compFiles.indexOf('libbimmer-sli.so') >= 0
+        && compFiles.indexOf('adas-guard.sh') >= 0
+        && comp.units.some((u) => u.name === 'bimmer-drive-adas-guard.service')
+        && comp.dropins.some((d) => d.unit === 'HBAdasMgu.service' && d.from === 'adas-dropin.conf')
         && compFiles.every((f) => fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f)))
         && ['signread.js', 'jpeg.js', 'digit-templates.json'].every((f) => compFiles.indexOf(f) < 0 && !fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f))),
-        'component.json v1.3.1 lists oem-bridge.js + alert-icons.json and only existing files');
+        'component.json v1.3.2 lists oem-bridge.js, libbimmer-sli.so, adas-guard.sh & HBAdasMgu dropin');
 
     const sockPath = path.join(runDir, 'app', 'ctl.sock');
     ok(fs.existsSync(sockPath), 'Unix control socket ctl.sock created');
@@ -977,12 +981,26 @@ setInterval(() => {
             && adasP.speedLimitProfileNavGraph2.limitSpeed2NavGraph2 === '_80'
             && adasP.navGraph.limitSpeedNavGraph === '_60',
             'buildAdasPayloads builds valid structs for all 3 0xb51d ADAS fields');
-        const eorP = OB.buildSpeedCameraEor(99001, { label: 'Camera phạt nguội', dist: 250, speed: 60 }, 50);
+        const eorP = OB.buildSpeedCameraEor(99001, { kind: 'penalty', label: 'Camera phạt nguội', dist: 250, speed: 60 }, 50);
         ok(eorP.eors[0].speedCamera.uid === '99001'
             && eorP.eors[0].speedCamera.distanceToDestination === 250
             && eorP.eors[0].speedCamera.description.elements[0].text === 'Camera phạt nguội 60 km/h'
-            && eorP.eors[0].speedCamera.speedLimitAssistInfo.nil === 'NO_VALUE',
-            'buildSpeedCameraEor produces verified ProjectedModeGuiding speedCamera payload');
+            && eorP.eors[0].speedCamera.speedLimitAssistInfo.nil === 'NO_VALUE'
+            && eorP.eors[0].speedCamera.speedCameraInfo.cameraIcon.valid === true
+            && eorP.eors[0].speedCamera.speedCameraInfo.cameraIcon.id === OB.NAV_ICON_IDS.enforce
+            && eorP.eors[0].speedCamera.speedCameraInfo.cameraIcon.variant === 'NOT_USED',
+            'buildSpeedCameraEor produces verified ProjectedModeGuiding speedCamera payload with valid ABXX cameraIcon');
+        ok(OB.makeNavIconId(4, 194).length === 76
+            && OB.makeNavIconId(4, 194).indexOf('ABXX') === 0
+            && OB.resolveAlertIconId('penalty') === OB.NAV_ICON_IDS.enforce
+            && OB.resolveAlertIconId('redlight') === OB.NAV_ICON_IDS.trafficLight
+            && OB.resolveAlertIconId('traffic_light') === OB.NAV_ICON_IDS.trafficLight
+            && OB.resolveAlertIconId('school') === OB.NAV_ICON_IDS.school
+            && OB.resolveAlertIconId('roadwork') === OB.NAV_ICON_IDS.roadwork
+            && OB.resolveAlertIconId('no_overtake') === OB.NAV_ICON_IDS.noEntry
+            && OB.resolveAlertIconId('bump') === OB.NAV_ICON_IDS.bump
+            && OB.resolveAlertIconId('unknown_kind') === OB.NAV_ICON_IDS.warning,
+            'makeNavIconId and resolveAlertIconId map alert kinds to verified BMW 76-char ABXX icon IDs');
 
         const setCalls = [];
         const pmgCalls = [];
@@ -1009,7 +1027,7 @@ setInterval(() => {
         const tB = Date.now();
         bridge.update({ active: true, sliLimit: 60, sliNext: 80, sliNextDist: 400, alert: { kind: 'penalty', label: 'Camera phạt nguội', dist: 250, speed: 60 }, speedKmh: 50, extNavActive: false }, tB);
         await sleep(30);
-        ok(fs.readFileSync(sliPath, 'utf8') === 'cur=60 next=80 dist=400\n', 'oem-bridge writes fresh /run/bimmer-drive/sli file');
+        ok(fs.readFileSync(sliPath, 'utf8') === 'cur=60 next=80 dist=400 country=-\n', 'oem-bridge writes fresh /run/bimmer-drive/sli file');
 
         // Second tick after proxies become ready injects 0xb51d SLI and 0xfb35 speedCamera
         bridge.update({ active: true, sliLimit: 60, sliNext: 80, sliNextDist: 400, alert: { kind: 'penalty', label: 'Camera phạt nguội', dist: 250, speed: 60 }, speedKmh: 50, extNavActive: false }, tB + 100);
@@ -1085,11 +1103,14 @@ setInterval(() => {
                 }),
             }),
         };
-        const ctryBridge = OB.createOemBridge({ someipHub: ctryHub, run: runDir, catalog: mockCatPath, log: () => {} });
+        const ctrySliPath = path.join(runDir, 'sli-ctry-test');
+        const ctryBridge = OB.createOemBridge({ someipHub: ctryHub, run: runDir, sliFile: ctrySliPath, catalog: mockCatPath, log: () => {} });
         const tC = Date.now();
         // Lazy init on active: false + country: 'de'
         ctryBridge.update({ active: false, country: 'de' }, tC);
         await sleep(30);
+        ok(fs.readFileSync(ctrySliPath, 'utf8') === 'cur=0 next=0 dist=0 country=DE\n',
+            'createOemBridge writes country=DE to sli file even when sliLimit is null');
         // Second tick injects navigationSystemInformation even when active: false (signs off)
         ctryBridge.update({ active: false, country: 'de' }, tC + 100);
         await sleep(30);
@@ -1100,13 +1121,61 @@ setInterval(() => {
         ctryBridge.update({ active: false, country: 'de' }, tC + 1200);
         await sleep(30);
         ok(ctryBridge.status().countryPushes === 2, 'createOemBridge refreshes country payload after COUNTRY_REFRESH_MS');
-        // Turning country off stops sending and clears status
+        // Turning country off stops sending, clears status, and removes sli file
         const prevCtryCount = ctryCalls.length;
         ctryBridge.update({ active: false, country: null }, tC + 2500);
         await sleep(30);
-        ok(ctryCalls.length === prevCtryCount && ctryBridge.status().country === null && ctryBridge.status().countryCode === null,
-            'createOemBridge stops country injection cleanly when country=null');
+        ok(ctryCalls.length === prevCtryCount && ctryBridge.status().country === null && ctryBridge.status().countryCode === null
+            && !fs.existsSync(ctrySliPath),
+            'createOemBridge stops country injection and removes sli file cleanly when active=false and country=null');
         ctryBridge.stop();
+
+        // ---- 3f. KAFAS4 Live Traffic Light (0xd536) & OEM Alert Priority ----
+        const tlSt = SC.createState();
+        SC.onTrafficLight(tlSt, {
+            trafficLightID: 14, trafficLightPositionX: 42, trafficLightPositionY: 150, trafficLightPositionZ: 35,
+            trafficLightStatus: 1, trafficLightArrow: 2, trafficLightIndicateDirection: 1, trafficLightColor: 1, qualityRecognitionTrafficLight: 10,
+        }, 1000, () => {});
+        ok(tlSt.tl.active === true && tlSt.tl.id === 14 && tlSt.tl.dist === 42 && tlSt.tl.color === 1 && tlSt.tl.events === 1,
+            'SC.onTrafficLight accepts live KAFAS4 0xd536 detection');
+        SC.onTrafficLight(tlSt, {
+            trafficLightID: 63, trafficLightPositionX: 255, trafficLightColor: 15, qualityRecognitionTrafficLight: 15,
+        }, 1500, () => {});
+        ok(tlSt.tl.active === false && tlSt.tl.events === 2,
+            'SC.onTrafficLight clears active state on 0xd536 sentinel (id=63, dist=255)');
+
+        const tTl = Date.now();
+        BD._reset();
+        const ctrlTl = BD.readControlState(null, tTl);
+        ctrlTl.signDesired = {
+            on: true, place: 'oem', show: 'cluster', side: 'right', hudSide: 'left', size: 'medium',
+            source: 'auto', warn: 5, camera: true, probe: false, bmwMap: true, empty: 'dashes', frontcam: false, minLimit: 10, tlaCountry: 'de',
+        };
+        BD.vmhud.connected = true;
+        BD.vmhud.limit = 60;
+        BD.vmhud.at = tTl;
+        BD.vmhud.alert = null;
+        BD.vmhud.navAlert = null;
+        SC.onTrafficLight(BD.camState, {
+            trafficLightID: 7, trafficLightPositionX: 55, trafficLightColor: 2, trafficLightStatus: 1, trafficLightArrow: 2, qualityRecognitionTrafficLight: 9,
+        }, tTl, () => {});
+        const dTlOnly = BD.decideSigns(ctrlTl, null, false, tTl);
+        ok(dTlOnly.oemInject.alert && dTlOnly.oemInject.alert.kind === 'traffic_light'
+            && dTlOnly.oemInject.alert.dist === 55 && dTlOnly.oemInject.alert.label === BD.tlLabel(2),
+            'decideSigns synthesizes traffic_light alert from fresh KAFAS4 0xd536 detection');
+        // VietMap camera alert takes priority over KAFAS4 traffic light
+        BD.vmhud.alert = { type: 1, dist: 190, speed: 60 };
+        const dTlYield = BD.decideSigns(ctrlTl, null, false, tTl);
+        ok(dTlYield.oemInject.alert && dTlYield.oemInject.alert.kind === 'speed' && dTlYield.oemInject.alert.dist === 190,
+            'decideSigns prioritizes VietMap camera alert over KAFAS4 traffic light');
+        // Clears when stale or tlaCountry=off
+        BD.vmhud.alert = null;
+        const dTlStale = BD.decideSigns(ctrlTl, null, false, tTl + 3000);
+        const ctrlTlOff = Object.assign({}, ctrlTl, { signDesired: Object.assign({}, ctrlTl.signDesired, { tlaCountry: 'off' }) });
+        const dTlOff = BD.decideSigns(ctrlTlOff, null, false, tTl);
+        ok(dTlStale.oemInject.alert === null && dTlOff.oemInject.alert === null,
+            'decideSigns clears synthesized traffic_light alert when stale or tlaCountry=off');
+        BD._reset();
 
         if (availCb) availCb(false);
         bridge.stop();

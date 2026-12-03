@@ -29,7 +29,7 @@ const vmHud = require('./vm-hud');
 const dbusBluezHud = require('./dbus-bluez-hud');
 const oemBridge = require('./oem-bridge');
 
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
 
 const CFG = {
@@ -983,6 +983,15 @@ function ownSpeed(now) {
     return camState.speed !== null && camState.speed <= 3 && now - camState.speedAt < 60000 && now >= camState.speedAt ? camState.speed : null;
 }
 
+function tlLabel(color) {
+    const c = Number(color);
+    if (c === 1) return 'Đèn ĐỎ';
+    if (c === 2) return 'Đèn VÀNG';
+    if (c === 3) return 'Đèn XANH';
+    if (c === 4) return 'Đèn ĐỎ-VÀNG';
+    return 'Đèn giao thông';
+}
+
 function decideSigns(ctrl, nativeState, nativeFresh, now) {
     const d = Object.assign({}, ctrl.signDesired);
     if (d.place !== 'map' && d.place !== 'oem_plus') d.place = 'oem';
@@ -1057,6 +1066,9 @@ function decideSigns(ctrl, nativeState, nativeFresh, now) {
     }, g.hudAlert);
 
     const vmSliLimit = (isOemNative && d.on && !placing && source === 'vmhud' && vmhudLimit) ? vmhudLimit : null;
+    const tlFresh = (isOemNative && d.on && !placing && d.tlaCountry !== 'off'
+        && camState.tl && camState.tl.active && camState.tl.at
+        && now >= camState.tl.at - 2000 && (now - camState.tl.at) < 2500) ? camState.tl : null;
     const oemInject = {
         active: isOemNative && d.on,
         sliLimit: vmSliLimit,
@@ -1067,7 +1079,12 @@ function decideSigns(ctrl, nativeState, nativeFresh, now) {
             label: vmHud.alertHint(alert) || 'Camera phía trước',
             dist: alert.dist || null,
             speed: alert.speed || null,
-        } : null,
+        } : (tlFresh ? {
+            kind: 'traffic_light',
+            label: tlLabel(tlFresh.color),
+            dist: tlFresh.dist,
+            speed: null,
+        } : null),
         speedKmh: spd,
         country: d.tlaCountry === 'off' ? null : (d.tlaCountry === 'us' ? 'us' : 'de'),
     };
@@ -1122,6 +1139,7 @@ function run() {
     let sentConfig = null, sentView = null, sentViewAt = 0, sentAr = null, sentArAt = 0, sentAux = null, sentAuxAt = 0, lastSnapReq = '';
     let pictures = null, picturesAt = 0, fps = 0;
     let ctlServer = null, ctlBoundOwner = '';
+    let adasGuardConfirmed = false;
 
     const mirror = wocMirror.createMirror({
         run: CFG.run, grabber: CFG.grabber, systemctl: CFG.systemctl, wocDir: CFG.wocDir, wayland: CFG.wayland, log,
@@ -1284,6 +1302,15 @@ function run() {
         const extNavActive = !!(navInfo && navInfo.last && navInfo.last.active);
         if (oem) oem.update(Object.assign({}, s.oemInject, { extNavActive }), now);
         const oemSt = oem ? oem.status() : null;
+        if (oemSt && oemSt.adasUp && !adasGuardConfirmed) {
+            adasGuardConfirmed = true;
+            try {
+                const gsPath = path.join(CFG.state, 'adas-guard.state');
+                if (fs.existsSync(gsPath) && String(readText(gsPath) || '').trim() !== '0') {
+                    writeAtomic(gsPath, '0\n', 0o644);
+                }
+            } catch (e) {}
+        }
 
         const shown = [];
         if (s.map.visible || s.panel.visible) shown.push('map');
@@ -1298,6 +1325,7 @@ function run() {
             vmhud.bleState, vmhud.bleDetail, vmhud.usbDev,
             vmc.on, vmc.running, vmc.error, navInfo.state, navInfo.last,
             oemSt ? [oemSt.adasUp, oemSt.sliLimit, oemSt.pmgUp, oemSt.alertKind, oemSt.alertDist, oemSt.adasError, oemSt.pmgError, oemSt.country, oemSt.countryError] : null,
+            camState.tl ? [camState.tl.active, camState.tl.color, camState.tl.dist] : null,
         ]);
         if (statusKey !== lastStatusKey || now - lastWriteAt >= 950) {
             lastStatusKey = statusKey;
@@ -1378,6 +1406,12 @@ function run() {
                 unit: camState.map.unit, match: camState.map.match, next: camState.map.next, next_limit: camState.map.nextLimit || 0,
                 ago_ms: camState.map.at ? now - camState.map.at : null, events: camState.map.events, periodic: camState.map.periodic,
             },
+            tl: camState.tl ? {
+                ready: !!camState.tl.ready, up: camState.up.tl, active: !!camState.tl.active, id: camState.tl.id,
+                dist: camState.tl.dist, color: camState.tl.color, status: camState.tl.status, arrow: camState.tl.arrow,
+                quality: camState.tl.quality, ago_ms: camState.tl.at ? now - camState.tl.at : null,
+                events: camState.tl.events || 0, error: camState.tl.error || null,
+            } : null,
         };
         try { writeAtomic(STATUS_FILE(), JSON.stringify(st) + '\n', 0o644); } catch (e) {}
     }
@@ -1535,6 +1569,8 @@ function run() {
 function deactivate() {
     const mirror = wocMirror.createMirror({ run: CFG.run, systemctl: CFG.systemctl, wocDir: CFG.wocDir });
     const hadWoc = mirror.deactivate();
+    try { fs.unlinkSync(path.join(CFG.run, 'sli')); } catch (e) {}
+    try { fs.unlinkSync('/run/bimmer-drive-adas.env'); } catch (e) {}
     process.stdout.write(JSON.stringify({ status: 'deactivated (woc=' + hadWoc + ')' }) + '\n');
 }
 
@@ -1555,12 +1591,15 @@ if (require.main === module) {
 
 module.exports = {
     VERSION, CFG, SIZES, OEM_SIZES, OEM_PANEL_CENTER, OEM_HUD_CENTER, BLINK, drawSign, drawAlert, alertMetres, configLine, auxLine, arLine, geometry, wocStatus,
-    vmhud, decideSigns, camState, readControlState, run, deactivate,
+    vmhud, decideSigns, tlLabel, camState, readControlState, run, deactivate,
     _reset: () => {
         appCache = null; appScanAt = 0; anhCache = null; anhScanAt = 0;
         appRun.dir = null; appRun.checkedAt = 0; appRun.proc = null; appRun.procAt = 0;
         liveControl = null; liveControlDir = null; labelSeq = null;
         renderer.targetSizes = {};
+        if (camState.tl) {
+            Object.assign(camState.tl, { ready: false, active: false, id: null, dist: null, color: null, status: null, arrow: null, quality: null, at: 0, events: 0, error: null });
+        }
         Object.assign(vmhud, {
             transport: null, connected: false, model: null, at: 0,
             limit: null, next: null, nextDist: null, camType: null, camDist: null, hint: null, alert: null, navAlert: null,

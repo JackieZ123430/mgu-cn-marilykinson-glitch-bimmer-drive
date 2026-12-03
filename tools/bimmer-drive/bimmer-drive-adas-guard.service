@@ -1,0 +1,12 @@
+# Boot guard for HBAdasMgu LD_PRELOAD speed-limit & country hook
+[Unit]
+Description=bimmer-drive AdasMgu LD_PRELOAD Boot Guard
+DefaultDependencies=no
+RequiresMountsFor=/var/opt/bimmer-drive
+Before=HBAdasMgu.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=10
+ExecStart=/bin/sh /var/opt/bimmer-drive/current/adas-guard.sh
