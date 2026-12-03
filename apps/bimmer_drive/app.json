@@ -2,7 +2,7 @@
   "id": "bimmer_drive",
   "title": "Camera & VietMap",
   "description": "Tích hợp 3-trong-1 mượt mà cho BMW MGU iDrive 7: Camera xi nhan trong vòng đồng hồ, Camera trước kèm mũi tên dẫn đường AR, Biển báo tốc độ Việt Nam (VietMap HUD USB/BLE + Camera KAFAS + Bản đồ BMW, kèm biển --- chuẩn hãng và vẽ trực tiếp lên Camera trước) và Chiếu màn hình giữa lên đồng hồ.",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "startType": "autostart",
   "vendor": "custom",
   "loggingId": "OBDR",
@@ -372,6 +372,27 @@
         [
           "map",
           "Vẽ đè trên vùng bản đồ (cũ)"
+        ]
+      ]
+    },
+    {
+      "key": "tlaCountry",
+      "group": "Biển báo tốc độ",
+      "label": "Mở vùng KAFAS4 đèn giao thông",
+      "type": "choice",
+      "default": "de",
+      "options": [
+        [
+          "de",
+          "Đức (DE · 0x4445) — Mở nhận diện đèn"
+        ],
+        [
+          "us",
+          "Mỹ (US · 0x5553)"
+        ],
+        [
+          "off",
+          "Tắt (Giữ nguyên vùng của xe)"
         ]
       ]
     },

@@ -29,7 +29,7 @@ const vmHud = require('./vm-hud');
 const dbusBluezHud = require('./dbus-bluez-hud');
 const oemBridge = require('./oem-bridge');
 
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
 
 const CFG = {
@@ -90,7 +90,7 @@ const PREVIEW_LIMIT = 60;
 const SIGN_DEFAULTS = {
     mode: 'on', place: 'oem', show: 'both', side: 'right', hudSide: 'left', size: 'medium',
     source: 'auto', warn: '5', camera: 'on', probe: 'off', bmwmap: 'on',
-    empty: 'dashes', frontcam: 'on', minLimit: '10',
+    empty: 'dashes', frontcam: 'on', minLimit: '10', tlaCountry: 'de',
 };
 const WARN_MAP = { off: null, '0': 0, '5': 5, '10': 10 };
 
@@ -896,7 +896,7 @@ function readControlState(app, now) {
         mode: saved.signMode, place: saved.signPlace, show: saved.signShow, empty: saved.signEmpty, frontcam: saved.signFrontcam,
         side: saved.signSide, hudSide: saved.signHudSide, size: saved.signSize, source: saved.signSource,
         camera: saved.signCamera, bmwmap: saved.signBmwMap, minLimit: saved.signMinLimit,
-        warn: saved.signWarn, probe: saved.signProbe,
+        warn: saved.signWarn, probe: saved.signProbe, tlaCountry: saved.tlaCountry,
         panelX: saved.signPanelX, panelY: saved.signPanelY,
         mapX: saved.signMapX, mapY: saved.signMapY,
         oemHudX: saved.signOemHudX, oemHudY: saved.signOemHudY,
@@ -930,6 +930,7 @@ function readControlState(app, now) {
         empty: sv.empty === 'hide' ? 'hide' : 'dashes',
         frontcam: sv.frontcam !== 'off',
         minLimit: Number(sv.minLimit) === 5 ? 5 : 10,
+        tlaCountry: sv.tlaCountry === 'off' ? 'off' : sv.tlaCountry === 'us' ? 'us' : 'de',
         warn: Object.prototype.hasOwnProperty.call(WARN_MAP, String(sv.warn)) ? WARN_MAP[String(sv.warn)] : 5,
         panelPos: pos('panelX', 'panelY'),
         mapPos: pos('mapX', 'mapY'),
@@ -1068,6 +1069,7 @@ function decideSigns(ctrl, nativeState, nativeFresh, now) {
             speed: alert.speed || null,
         } : null,
         speedKmh: spd,
+        country: d.tlaCountry === 'off' ? null : (d.tlaCountry === 'us' ? 'us' : 'de'),
     };
 
     let why = '';
@@ -1129,7 +1131,7 @@ function run() {
         run: CFG.run, catalog: CFG.catalog, gen: CFG.gen, someip: CFG.someip, log,
         onNav: () => { try { coordinate(Date.now()); } catch (e) {} },
     }) : null;
-    const oem = someipHub ? oemBridge.createOemBridge({ someipHub, run: CFG.run, log }) : null;
+    const oem = someipHub ? oemBridge.createOemBridge({ someipHub, run: CFG.run, catalog: CFG.catalog, log }) : null;
 
     function sendSidecam(line) {
         if (!child) return false;
@@ -1295,7 +1297,7 @@ function run() {
             s.panelAlert.kind, s.panelAlert.visible, s.mapAlert.kind, s.mapAlert.visible, s.hudAlert.visible,
             vmhud.bleState, vmhud.bleDetail, vmhud.usbDev,
             vmc.on, vmc.running, vmc.error, navInfo.state, navInfo.last,
-            oemSt ? [oemSt.adasUp, oemSt.sliLimit, oemSt.pmgUp, oemSt.alertKind, oemSt.alertDist, oemSt.adasError, oemSt.pmgError] : null,
+            oemSt ? [oemSt.adasUp, oemSt.sliLimit, oemSt.pmgUp, oemSt.alertKind, oemSt.alertDist, oemSt.adasError, oemSt.pmgError, oemSt.country, oemSt.countryError] : null,
         ]);
         if (statusKey !== lastStatusKey || now - lastWriteAt >= 950) {
             lastStatusKey = statusKey;

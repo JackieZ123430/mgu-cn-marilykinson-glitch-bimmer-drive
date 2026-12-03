@@ -560,7 +560,10 @@ function signReport(st, s) {
             const pmgTxt = oem.pmgUp
                 ? (oem.alertKind ? (' · cam ' + (oem.alertDist ? oem.alertDist + ' m' : 'đang báo')) : ' · Cam sẵn sàng')
                 : (oem.pmgError ? (' · ' + oem.pmgError) : '');
-            lines.push({ text: 'Bơm OEM BMW: ' + adasTxt + pmgTxt, kind: (oem.adasError || oem.pmgError) ? 'warn' : (oem.sliLimit || oem.alertKind) ? 'go' : 'dim' });
+            const ctryTxt = oem.country
+                ? (' · vùng ' + String(oem.country).toUpperCase())
+                : (oem.countryError ? (' · ' + oem.countryError) : '');
+            lines.push({ text: 'Bơm OEM BMW: ' + adasTxt + pmgTxt + ctryTxt, kind: (oem.adasError || oem.pmgError || oem.countryError) ? 'warn' : (oem.sliLimit || oem.alertKind || oem.country) ? 'go' : 'dim' });
         } else {
             lines.push({ text: 'Bơm OEM BMW: bật mặc định (Đồng hồ + HUD gốc)', kind: 'dim' });
         }

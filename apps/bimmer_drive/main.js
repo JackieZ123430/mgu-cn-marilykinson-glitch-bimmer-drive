@@ -282,7 +282,7 @@ mgu.run({
                 mode: s.signMode, place: s.signPlace, show: s.signShow, empty: s.signEmpty, frontcam: s.signFrontcam,
                 side: s.signSide, hudSide: s.signHudSide, size: s.signSize, source: s.signSource,
                 camera: s.signCamera, bmwmap: s.signBmwMap, minLimit: s.signMinLimit,
-                warn: s.signWarn, probe: s.signProbe,
+                warn: s.signWarn, probe: s.signProbe, tlaCountry: s.tlaCountry,
                 panelX: s.signPanelX, panelY: s.signPanelY,
                 mapX: s.signMapX, mapY: s.signMapY,
                 oemHudX: s.signOemHudX, oemHudY: s.signOemHudY,

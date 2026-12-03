@@ -627,7 +627,7 @@ setInterval(() => {
     await sleep(400);
 
     const st0 = JSON.parse(fs.readFileSync(path.join(runDir, 'status.json'), 'utf8'));
-    ok(st0.version === '1.3.0' && st0.shown.indexOf('oem') >= 0 && st0.cluster_target === null && st0.geometry.place === 'oem', 'v1.3.0 coordinator uses native OEM injection without opening panel/hud overlays');
+    ok(st0.version === '1.3.1' && st0.shown.indexOf('oem') >= 0 && st0.cluster_target === null && st0.geometry.place === 'oem', 'v1.3.1 coordinator uses native OEM injection without opening panel/hud overlays');
     ok(st0.phone === undefined && st0.pairing === undefined && st0.port === undefined && st0.firewall === undefined && st0.screen === undefined,
         'status.json omits obsolete phone, pairing, port, firewall, and screen fields');
     ok(selectedAdapter === '/org/bluez/hci1' && seenAliasWrites.length === 0, 'dbus-bluez-hud prefers secondary hci1 over hci0 and never renames Adapter1.Alias');
@@ -635,7 +635,7 @@ setInterval(() => {
     ok(fullHudReply.toString('utf8').indexOf('MODEL:H1N,HW:1.0,FW:1.0,PROTOCOL:2.2.2') >= 0, 'dbus-bluez-hud emits chunked PropertiesChanged HUDInfo reply over D-Bus');
     ok(st0.vmhud && st0.vmhud.connected === true && st0.vmhud.bleState === 'advertising' && st0.vmhud.bleDetail === 'hci1 ok' && st0.vmhud.limit === 80 && st0.limit === 80 && st0.source === 'vmhud',
         'Live BlueZ GATT VietMap HUD connection updates cluster sign to 80 km/h with source=vmhud');
-    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.3.0', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
+    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.3.1', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
 
     // Test ESP32 USB Serial Bridge: must IGNORE BMW internal ttyACM0 (no allowlisted idVendor) and ACCEPT ESP32 VID 303a
     const mockSysTty = path.join(tmp, 'sys-tty');
@@ -845,12 +845,12 @@ setInterval(() => {
     // Verify component.json files exist on disk and obsolete OCR files are removed
     const comp = JSON.parse(fs.readFileSync(path.join(__dirname, '../tools/bimmer-drive/component.json'), 'utf8'));
     const compFiles = comp.files.map((f) => f.path);
-    ok(comp.version === '1.3.0'
+    ok(comp.version === '1.3.1'
         && compFiles.indexOf('alert-icons.json') >= 0
         && compFiles.indexOf('oem-bridge.js') >= 0
         && compFiles.every((f) => fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f)))
         && ['signread.js', 'jpeg.js', 'digit-templates.json'].every((f) => compFiles.indexOf(f) < 0 && !fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f))),
-        'component.json v1.3.0 lists oem-bridge.js + alert-icons.json and only existing files');
+        'component.json v1.3.1 lists oem-bridge.js + alert-icons.json and only existing files');
 
     const sockPath = path.join(runDir, 'app', 'ctl.sock');
     ok(fs.existsSync(sockPath), 'Unix control socket ctl.sock created');
@@ -929,8 +929,12 @@ setInterval(() => {
         ok(dOemLive.panel.visible === false && dOemLive.map.visible === false && dOemLive.hud.visible === false
             && dOemLive.panelAlert.visible === false && dOemLive.hudAlert.visible === false
             && dOemLive.oemInject.active === true && dOemLive.oemInject.sliLimit === 60
+            && dOemLive.oemInject.country === 'de'
             && dOemLive.oemInject.alert && dOemLive.oemInject.alert.kind === 'speed' && dOemLive.oemInject.alert.dist === 200,
-            'Native OEM mode injects SLI + alert via SOME/IP without opening panel or hud overlays');
+            'Native OEM mode injects SLI, DE TLA country & alert via SOME/IP without opening panel or hud overlays');
+        const ctrlCountryOff = Object.assign({}, ctrlOnly, { signDesired: Object.assign({}, ctrlOnly.signDesired, { tlaCountry: 'off' }) });
+        ok(BD.decideSigns(ctrlCountryOff, null, false, tNow).oemInject.country === null,
+            'decideSigns sets oemInject.country=null when tlaCountry=off');
         // oem_plus shows full-color alerts on WOC map/hud when WOC is active, while NEVER touching panel
         try { fs.mkdirSync(wocRun); } catch (e) {}
         fs.writeFileSync(path.join(wocRun, 'status.json'), JSON.stringify({ state: 'showing', cluster: 1, hud: 1, hud_state: 'showing', hud_width_pct: 60 }));
@@ -1040,6 +1044,70 @@ setInterval(() => {
         ok(extSlice.some((c) => c.m === 'addEventsOnRoute') && extSlice.some((c) => c.m === 'passEventOnRoute')
             && !extSlice.some((c) => c.m === 'setGuidanceState'),
             'oem-bridge injects and clears camera EOR without touching setGuidanceState when external nav is guiding');
+
+        // ---- 3e. KAFAS4 TLA Country Unlock (`navigationSystemInformation` 0x4445 "DE") ----
+        ok(OB.COUNTRY_CODES.de === 0x4445 && OB.COUNTRY_CODES.us === 0x5553,
+            'COUNTRY_CODES maps DE=0x4445 (17477) and US=0x5553 (21843)');
+        const mockCatPath = path.join(runDir, 'mock-tla-catalog.json');
+        const pfx = 'de.bmw.infotainmenttypes.InfotainmentTypes.';
+        fs.writeFileSync(mockCatPath, JSON.stringify({
+            datatypes: {
+                [pfx + 'StatusVersionProtokolNavigation']: { type: 'enum', items: { PROTO_V5: 5, PROTO_V4: 4 } },
+                [pfx + 'StatusVersionHardwareNavigation']: { type: 'enum', items: { HW_V3: { value: 3 }, HW_V2: { value: 2 } } },
+                [pfx + 'StatusVersionHardwareNavigationManufacturer']: { type: 'enum', items: { MAN_HB: 3 } },
+                [pfx + 'StatusVersionMapNavigation']: { type: 'enum', items: { MAP_DEFAULT: 0 } },
+                [pfx + 'StatusVersionMapNavigationManufacturer']: { type: 'enum', items: { MAPM_DEFAULT: 0 } },
+            },
+        }));
+        const sysEnums = OB.resolveSysInfoEnums(mockCatPath);
+        ok(sysEnums.protocol === 'PROTO_V5' && sysEnums.hw === 'HW_V3' && sysEnums.hwMfg === 'MAN_HB'
+            && sysEnums.map === 'MAP_DEFAULT' && sysEnums.mapMfg === 'MAPM_DEFAULT',
+            'resolveSysInfoEnums resolves factory MGU enum keys (5, 3, 3, 0, 0) from catalog');
+        const sysPayload = OB.buildSysInfoPayload('de', 120, sysEnums);
+        ok(sysPayload && sysPayload.statusOperatingTimeNavigation === 120
+            && sysPayload.statusVersionProtokolNavigation === 'PROTO_V5'
+            && sysPayload.statusCountryCodingNavigation === 0x4445,
+            'buildSysInfoPayload produces NavigationSystemInformationWrapper with DE 0x4445');
+
+        const ctryCalls = [];
+        const ctryHub = {
+            nativeTick: (fn) => Promise.resolve().then(fn),
+            generateTarget: (k, entry) => Promise.resolve({ name: entry.iface, instances: { 1: 1 } }),
+            getBinding: () => ({
+                buildProxy: () => Promise.resolve({
+                    init: () => Promise.resolve(),
+                    isAvailable: () => true,
+                    subscribeToAvailability: () => {},
+                    subscribe: () => Promise.resolve(),
+                    getValue: () => Promise.resolve({}),
+                    setValue: (field, val) => { ctryCalls.push({ field, val }); return Promise.resolve(); },
+                    callMethod: () => Promise.resolve(),
+                }),
+            }),
+        };
+        const ctryBridge = OB.createOemBridge({ someipHub: ctryHub, run: runDir, catalog: mockCatPath, log: () => {} });
+        const tC = Date.now();
+        // Lazy init on active: false + country: 'de'
+        ctryBridge.update({ active: false, country: 'de' }, tC);
+        await sleep(30);
+        // Second tick injects navigationSystemInformation even when active: false (signs off)
+        ctryBridge.update({ active: false, country: 'de' }, tC + 100);
+        await sleep(30);
+        ok(ctryCalls.some((c) => c.field === 'navigationSystemInformation' && c.val.statusCountryCodingNavigation === 0x4445 && c.val.statusVersionProtokolNavigation === 'PROTO_V5')
+            && ctryBridge.status().country === 'de' && ctryBridge.status().countryCode === 0x4445 && ctryBridge.status().countryPushes === 1,
+            'createOemBridge injects DE (0x4445) navigationSystemInformation even when signs are off');
+        // Refresh after COUNTRY_REFRESH_MS pushes again
+        ctryBridge.update({ active: false, country: 'de' }, tC + 1200);
+        await sleep(30);
+        ok(ctryBridge.status().countryPushes === 2, 'createOemBridge refreshes country payload after COUNTRY_REFRESH_MS');
+        // Turning country off stops sending and clears status
+        const prevCtryCount = ctryCalls.length;
+        ctryBridge.update({ active: false, country: null }, tC + 2500);
+        await sleep(30);
+        ok(ctryCalls.length === prevCtryCount && ctryBridge.status().country === null && ctryBridge.status().countryCode === null,
+            'createOemBridge stops country injection cleanly when country=null');
+        ctryBridge.stop();
+
         if (availCb) availCb(false);
         bridge.stop();
     }

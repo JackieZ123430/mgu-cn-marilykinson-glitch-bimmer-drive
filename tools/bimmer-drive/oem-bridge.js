@@ -18,7 +18,67 @@ const path = require('path');
 const SLI_REFRESH_MS = 1000;
 const SLI_FILE_REFRESH_MS = 1500;
 const ALERT_REFRESH_MS = 800;
+const COUNTRY_REFRESH_MS = 1000;
 const INIT_RETRY_MS = 30000;
+
+const COUNTRY_CODES = {
+    de: 0x4445,
+    us: 0x5553,
+};
+
+function enumKeyByValue(db, typeName, numVal) {
+    const types = (db && db.datatypes) || {};
+    const dt = types[typeName];
+    const items = dt && dt.items;
+    if (!items || typeof items !== 'object') return numVal;
+    const keys = Object.keys(items);
+    for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const raw = items[k];
+        const v = (raw && typeof raw === 'object') ? raw.value : raw;
+        if (Number(v) === numVal) return k;
+    }
+    return keys.length ? keys[0] : numVal;
+}
+
+function resolveSysInfoEnums(catalogPath) {
+    const defaults = { protocol: 5, hw: 3, hwMfg: 3, map: 0, mapMfg: 0 };
+    if (!catalogPath) return defaults;
+    try {
+        const db = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
+        const pfx = 'de.bmw.infotainmenttypes.InfotainmentTypes.';
+        return {
+            protocol: enumKeyByValue(db, pfx + 'StatusVersionProtokolNavigation', 5),
+            hw: enumKeyByValue(db, pfx + 'StatusVersionHardwareNavigation', 3),
+            hwMfg: enumKeyByValue(db, pfx + 'StatusVersionHardwareNavigationManufacturer', 3),
+            map: enumKeyByValue(db, pfx + 'StatusVersionMapNavigation', 0),
+            mapMfg: enumKeyByValue(db, pfx + 'StatusVersionMapNavigationManufacturer', 0),
+        };
+    } catch (e) {
+        return defaults;
+    }
+}
+
+function buildSysInfoPayload(countryKey, uptimeSec, enums) {
+    let code = null;
+    if (typeof countryKey === 'string') {
+        const k = countryKey.trim().toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(COUNTRY_CODES, k)) code = COUNTRY_CODES[k];
+    } else if (Number.isInteger(countryKey) && countryKey > 0 && countryKey <= 0xFFFF) {
+        code = countryKey;
+    }
+    if (!code) return null;
+    const e = enums || { protocol: 5, hw: 3, hwMfg: 3, map: 0, mapMfg: 0 };
+    return {
+        statusOperatingTimeNavigation: Math.max(1, Math.round(Number(uptimeSec) || 1)),
+        statusVersionProtokolNavigation: e.protocol,
+        statusVersionHardwareNavigation: e.hw,
+        statusVersionHardwareNavigationManufacturer: e.hwMfg,
+        statusVersionMapNavigation: e.map,
+        statusVersionMapNavigationManufacturer: e.mapMfg,
+        statusCountryCodingNavigation: code,
+    };
+}
 
 function roundLimit5(kmh) {
     const n = Number(kmh);
@@ -152,7 +212,18 @@ function createOemBridge(opts) {
         alertDist: null,
         alertPushes: 0,
         extGuiding: false,
+        country: null,
+        countryCode: null,
+        countryPushes: 0,
+        countryError: null,
     };
+
+    const catalogPath = o.catalog || '/etc/oap/someip/someip-interfaces.json';
+    let sysEnums = null;
+    function getSysEnums() {
+        if (!sysEnums) sysEnums = resolveSysInfoEnums(catalogPath);
+        return sysEnums;
+    }
 
     let initStarted = false;
     let initInFlight = false;
@@ -170,6 +241,10 @@ function createOemBridge(opts) {
     let lastSliAt = 0;
     let sliFileKey = '';
     let lastSliFileAt = 0;
+
+    let countryBusy = false;
+    let countrySent = null;
+    let lastCountryAt = 0;
 
     let pmgBusy = false;
     let uidSeq = 0;
@@ -200,7 +275,12 @@ function createOemBridge(opts) {
             jobs.push(buildProxy('oem_adas', {
                 iface: 'de.bmw.infotainment.navigation.ADAS',
                 instances: '*',
-                attributes: { currentSegmentNavGraph2: 'w', speedLimitProfileNavGraph2: 'w', navGraph: 'w' },
+                attributes: {
+                    currentSegmentNavGraph2: 'w',
+                    speedLimitProfileNavGraph2: 'w',
+                    navGraph: 'w',
+                    navigationSystemInformation: 'w',
+                },
             }, (insts) => (insts.indexOf('1') >= 0 ? '1' : insts[0])).then((p) => {
                 adasPx = p;
                 st.adasReady = true;
@@ -371,12 +451,69 @@ function createOemBridge(opts) {
             });
     }
 
+    function pushCountry(countryKey, now) {
+        if (!adasPx || !st.adasUp || countryBusy) return;
+        const payload = buildSysInfoPayload(countryKey, Math.floor(process.uptime()) || 1, getSysEnums());
+        if (!payload) return;
+        countryBusy = true;
+        hub.nativeTick(() => adasPx.setValue('navigationSystemInformation', payload)).then(() => {
+            countryBusy = false;
+            countrySent = countryKey;
+            lastCountryAt = now;
+            st.country = countryKey;
+            st.countryCode = payload.statusCountryCodingNavigation;
+            st.countryPushes++;
+            st.countryError = null;
+        }, (e) => {
+            countryBusy = false;
+            lastCountryAt = now;
+            st.countryError = String((e && e.message) || e).slice(0, 140);
+        });
+    }
+
     function update(want, now) {
         if (stopped) return;
         const w = want || {};
         const t = now || Date.now();
         const active = !!w.active;
+        const wantCountry = (w.country && typeof w.country === 'string' && Object.prototype.hasOwnProperty.call(COUNTRY_CODES, w.country.trim().toLowerCase()))
+            ? w.country.trim().toLowerCase() : null;
+        const needAdas = active || !!wantCountry;
         st.active = active;
+
+        if (!needAdas) {
+            if (sliFileKey) {
+                removeFile(sliFile);
+                sliFileKey = '';
+            }
+            if (sliSentLimit !== null) {
+                pushAdas(null, null, 0, t);
+                sliSentLimit = null;
+                sliSentNext = null;
+                st.sliLimit = null;
+                st.sliNext = null;
+            }
+            if (activeUid) sendClearAlert(true);
+            countrySent = null;
+            st.country = null;
+            st.countryCode = null;
+            st.countryError = null;
+            return;
+        }
+
+        initProxies(t);
+
+        /* 0. KAFAS4 Traffic Light Country Unlock (`0xb51d` `navigationSystemInformation`) */
+        if (wantCountry) {
+            if (adasPx && st.adasUp && !countryBusy && (wantCountry !== countrySent || t - lastCountryAt >= COUNTRY_REFRESH_MS)) {
+                pushCountry(wantCountry, t);
+            }
+        } else {
+            countrySent = null;
+            st.country = null;
+            st.countryCode = null;
+            st.countryError = null;
+        }
 
         if (!active) {
             if (sliFileKey) {
@@ -393,8 +530,6 @@ function createOemBridge(opts) {
             if (activeUid) sendClearAlert(true);
             return;
         }
-
-        initProxies(t);
 
         /* 1. Speed Limit Injection (`0xb51d` + `/run/bimmer-drive/sli`) */
         const lim = roundLimit5(w.sliLimit) || null;
@@ -493,6 +628,11 @@ module.exports = {
     encodeProfileEnum,
     buildAdasPayloads,
     buildSpeedCameraEor,
+    enumKeyByValue,
+    resolveSysInfoEnums,
+    buildSysInfoPayload,
+    COUNTRY_CODES,
     SLI_REFRESH_MS,
     ALERT_REFRESH_MS,
+    COUNTRY_REFRESH_MS,
 };
