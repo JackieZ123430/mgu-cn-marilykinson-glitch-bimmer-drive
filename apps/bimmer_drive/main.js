@@ -105,7 +105,7 @@ mgu.run({
             return putFile('control.json', line, now);
         }
 
-        const EXTRA = ['gaugeDx', 'gaugeDy', 'panLx', 'panLy', 'panRx', 'panRy', 'zoomL', 'zoomR', 'signMapX', 'signMapY', 'signHudX', 'signHudY'].concat(Object.keys(L.CALIB));
+        const EXTRA = ['gaugeDx', 'gaugeDy', 'panLx', 'panLy', 'panRx', 'panRy', 'zoomL', 'zoomR', 'signPanelX', 'signPanelY', 'signMapX', 'signMapY', 'signOemHudX', 'signOemHudY', 'signHudX', 'signHudY'].concat(Object.keys(L.CALIB));
         let dragCam = null, dragSign = null, reverse = false;
         const nightAt = (now) => { const h = new Date(now).getHours(); return h >= 18 || h < 6; };
 
@@ -243,7 +243,8 @@ mgu.run({
 
         /* ---- Decision & Control Loop ---- */
         let test = null, testUntil = 0;
-        let page = 0, posMode = 'cam', edit = 'left', signEditing = 'map', calCam = 'left';
+        let page = 0, posMode = 'cam', edit = 'left', signEditing = 'panel', calCam = 'left';
+        const clusterSignTarget = (s) => (s && s.signPlace === 'map' ? 'map' : 'panel');
         let lastControlBody = '', lastWriteAt = 0, seq = 0;
         let lastPlan = { view: 'none', why: 'Đang khởi động', want: null }, lastSide = null;
         let camTickAt = 0, lastWant, lastBusy, auxRefusedAt = -1e9, auxReason = '';
@@ -278,10 +279,14 @@ mgu.run({
 
         function buildSignPayload(s) {
             return {
-                mode: s.signMode, show: s.signShow, empty: s.signEmpty, frontcam: s.signFrontcam,
+                mode: s.signMode, place: s.signPlace, show: s.signShow, empty: s.signEmpty, frontcam: s.signFrontcam,
                 side: s.signSide, hudSide: s.signHudSide, size: s.signSize, source: s.signSource,
                 camera: s.signCamera, bmwmap: s.signBmwMap, minLimit: s.signMinLimit,
-                warn: s.signWarn, probe: s.signProbe, mapX: s.signMapX, mapY: s.signMapY, hudX: s.signHudX, hudY: s.signHudY,
+                warn: s.signWarn, probe: s.signProbe,
+                panelX: s.signPanelX, panelY: s.signPanelY,
+                mapX: s.signMapX, mapY: s.signMapY,
+                oemHudX: s.signOemHudX, oemHudY: s.signOemHudY,
+                hudX: s.signHudX, hudY: s.signHudY,
             };
         }
 
@@ -412,9 +417,11 @@ mgu.run({
             const s = cfg(now), st = readStatus(now), n = st && st.native, info = cam.info();
             const targets = L.parseTargets(n && n.targets);
             const sr = L.signReport(st, s);
-            const geoMapBase = L.signGeometry(st, s, 'map');
+            const clTg = clusterSignTarget(s);
+            if (signEditing !== 'hud' && signEditing !== clTg) signEditing = clTg;
+            const geoClusterBase = L.signGeometry(st, s, clTg);
             const geoHudBase = L.signGeometry(st, s, 'hud');
-            const signMap = dragSign && dragSign.t === 'map' ? Object.assign({}, geoMapBase, { x: dragSign.x, y: dragSign.y, placed: true }) : geoMapBase;
+            const signCluster = dragSign && dragSign.t === clTg ? Object.assign({}, geoClusterBase, { x: dragSign.x, y: dragSign.y, placed: true }) : geoClusterBase;
             const signHud = dragSign && dragSign.t === 'hud' ? Object.assign({}, geoHudBase, { x: dragSign.x, y: dragSign.y, placed: true }) : geoHudBase;
 
             const frontShort = { off: s.ar === 'off' ? 'tắt' : 'theo AR', slow30: '< 30 km/h', slow60: '< 60 km/h', always: 'luôn bật' };
@@ -422,11 +429,12 @@ mgu.run({
                 page, posMode, edit, signEditing,
                 enabled: s.enabled !== 'off', round: s.shape !== 'square', gauge: s.place === 'gauge' || s.place === undefined,
                 sizeLabel: label('size'), front: frontShort[s.front] || 'tắt',
-                signOn: s.signMode !== 'off', signEmpty: s.signEmpty, signShowLabel: label('signShow'),
+                signOn: s.signMode !== 'off', signPlace: s.signPlace || 'oem', signClusterTarget: clTg,
+                signEmpty: s.signEmpty, signShowLabel: label('signShow'),
                 signShowShort: s.signShow === 'cluster' ? 'Đồng hồ' : s.signShow === 'hud' ? 'HUD' : 'Cả hai',
                 signSizeLabel: label('signSize'),
                 signLimit: sr.limit || sr.vmhudLimit, signDashes: sr.dashes, signReport: sr,
-                signMap, signHud, signDragging: !!dragSign,
+                signCluster, signMap: signCluster, signHud, signDragging: !!dragSign,
                 hudBox: st && st.waze && st.waze.hudBox,
                 vmcOn: s.vmcMode === 'on', vmcRunning: !!(st && st.vmc && st.vmc.running), vmcViewLabel: label('vmcView'),
             };
@@ -531,21 +539,28 @@ mgu.run({
         const sizes = settings.item('size').options.map((o) => o[0]);
         const resizeCam = (d) => () => { const i = Math.max(0, Math.min(sizes.length - 1, sizes.indexOf(settings.get('size')) + d)); settings.set('size', sizes[i]); };
 
-        const signKeys = (tg) => (tg === 'map' ? ['signMapX', 'signMapY'] : ['signHudX', 'signHudY']);
+        const signKeys = (tg, s) => {
+            if (tg === 'panel') return ['signPanelX', 'signPanelY'];
+            if (tg === 'map') return ['signMapX', 'signMapY'];
+            return (s && s.signPlace === 'map') ? ['signHudX', 'signHudY'] : ['signOemHudX', 'signOemHudY'];
+        };
         const clampSign = (tg, x, y) => {
             const g = L.signGeometry(readStatus(Date.now()), cfg(), tg);
             return { x: Math.round(Math.max(0, Math.min(g.w - g.size, x))), y: Math.round(Math.max(0, Math.min(g.h - g.size, y))) };
         };
         const placeSign = (tg, x, y) => {
+            const s = cfg();
             const at = clampSign(tg, x, y);
-            const k = signKeys(tg);
+            const k = signKeys(tg, s);
             settings.set(k[0], at.x);
             settings.set(k[1], at.y);
             tick(); repaint();
         };
         const stepSign = (dx, dy) => () => {
-            const g = L.signGeometry(readStatus(Date.now()), cfg(), signEditing);
-            placeSign(signEditing, g.x + dx, g.y + dy);
+            const s = cfg();
+            const tg = signEditing === 'hud' ? 'hud' : clusterSignTarget(s);
+            const g = L.signGeometry(readStatus(Date.now()), s, tg);
+            placeSign(tg, g.x + dx, g.y + dy);
         };
 
         const acts = {
@@ -566,10 +581,10 @@ mgu.run({
             moveRight: () => moveCam(edit === 'left' ? UI.STEP : -UI.STEP, 0)(),
             smaller: resizeCam(-1), larger: resizeCam(1), shape: cycle('shape'),
             reset: () => { settings.set('gaugeDx', 0); settings.set('gaugeDy', 0); settings.set('place', 'gauge'); settings.set('size', 'fit'); },
-            signTargetToggle: () => { signEditing = signEditing === 'map' ? 'hud' : 'map'; tick(); repaint(); },
+            signTargetToggle: () => { const clTg = clusterSignTarget(cfg()); signEditing = signEditing === 'hud' ? clTg : 'hud'; tick(); repaint(); },
             signUp: stepSign(0, -UI.STEP), signDown: stepSign(0, UI.STEP),
             signLeft: stepSign(-UI.STEP, 0), signRight: stepSign(UI.STEP, 0),
-            signPosReset: () => { const k = signKeys(signEditing); settings.set(k[0], null); settings.set(k[1], null); tick(); repaint(); },
+            signPosReset: () => { const s = cfg(); const tg = signEditing === 'hud' ? 'hud' : clusterSignTarget(s); const k = signKeys(tg, s); settings.set(k[0], null); settings.set(k[1], null); tick(); repaint(); },
             // Calibrate tab
             camL: () => { calCam = 'left'; tick(); repaint(); },
             camR: () => { calCam = 'right'; tick(); repaint(); },
@@ -601,13 +616,16 @@ mgu.run({
 
         ctx.onTab((i) => { page = i; tick(); repaint(); });
 
+        const hudTargetOf = (st) => (st && st.geometry && st.geometry.hud && st.geometry.hud.w > 0 ? st.geometry.hud : null);
+
         ctx.onTap((x, y) => {
             if (page !== 2) return;
             if (posMode === 'sign') {
-                const hs = UI.hitSign(x, y);
+                const s = cfg(), isOem = s.signPlace !== 'map', st = readStatus(Date.now());
+                const hs = UI.hitSign(x, y, isOem, hudTargetOf(st));
                 if (!hs) return;
                 signEditing = hs.target;
-                const g = L.signGeometry(readStatus(Date.now()), cfg(), hs.target);
+                const g = L.signGeometry(st, s, hs.target);
                 placeSign(hs.target, hs.x - g.size / 2, hs.y - g.size / 2);
                 return;
             }
@@ -625,9 +643,10 @@ mgu.run({
             if (phase === 'start') {
                 if (page !== 2) return false;
                 if (posMode === 'sign') {
-                    const hs = UI.hitSign(x, y);
+                    const s = cfg(), isOem = s.signPlace !== 'map', st = readStatus(Date.now());
+                    const hs = UI.hitSign(x, y, isOem, hudTargetOf(st));
                     if (!hs) return false;
-                    const g = L.signGeometry(readStatus(Date.now()), cfg(), hs.target);
+                    const g = L.signGeometry(st, s, hs.target);
                     const grab = Math.max(g.size, 90);
                     if (Math.abs(hs.x - (g.x + g.size / 2)) > grab || Math.abs(hs.y - (g.y + g.size / 2)) > grab) return false;
                     signEditing = hs.target;
@@ -652,8 +671,10 @@ mgu.run({
             }
             if (dragSign) {
                 if (phase === 'move' || phase === 'end') {
-                    const P = UI.SIGN_PICS[dragSign.t];
-                    const tx = (x - P.x) / P.k, ty = (y - P.y) / P.k;
+                    const P = UI.signPics(cfg().signPlace !== 'map')[dragSign.t];
+                    const ht = dragSign.t === 'hud' ? hudTargetOf(readStatus(Date.now())) : null;
+                    const k = ht ? P.k * (UI.SIGN_TARGETS.hud.w / ht.w) : P.k;
+                    const tx = (x - P.x) / k, ty = (y - P.y) / k;
                     const at = clampSign(dragSign.t, tx + dragSign.offX, ty + dragSign.offY);
                     dragSign.x = at.x; dragSign.y = at.y; dragSign.at = Date.now();
                 }

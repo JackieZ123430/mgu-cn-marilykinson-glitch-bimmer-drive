@@ -429,20 +429,54 @@ function plan(i) {
 /* ---------------- Vietnamese Speed-Sign & WOC Mirror Status Helpers ---------------- */
 
 const SIGN_SIZES = { small: { map: 96, hud: 64 }, medium: { map: 128, hud: 80 }, large: { map: 160, hud: 100 } };
-const SIGN_TARGETS = { map: { w: 1088, h: 480 }, hud: { w: 800, h: 480 } };
+const OEM_SIGN_SIZES = { small: { panel: 68, hud: 52 }, medium: { panel: 80, hud: 64 }, large: { panel: 96, hud: 76 } };
+const OEM_PANEL_CENTER = { cx: 556, cy: 582 };
+const OEM_HUD_CENTER = { cx: 142, cy: 356 };
+const SIGN_TARGETS = { panel: { w: 1920, h: 720 }, map: { w: 1088, h: 480 }, hud: { w: 800, h: 480 } };
 
 function signGeometry(status, s, target) {
-    const T = SIGN_TARGETS[target];
-    const k = target === 'map' ? ['signMapX', 'signMapY'] : ['signHudX', 'signHudY'];
-    const szKey = (s && s.signSize) || 'medium';
-    const size = (SIGN_SIZES[szKey] || SIGN_SIZES.medium)[target];
+    const isOem = !s || s.signPlace !== 'map';
     const g = status && status.geometry && status.geometry[target];
+    const T = target === 'hud' && g && g.w > 0 && g.h > 0 ? { w: g.w, h: g.h } : (SIGN_TARGETS[target] || SIGN_TARGETS.map);
+    const szKey = (s && s.signSize) || 'medium';
+    const os = OEM_SIGN_SIZES[szKey] || OEM_SIGN_SIZES.medium;
+    const cs = SIGN_SIZES[szKey] || SIGN_SIZES.medium;
+    const size = target === 'panel' ? os.panel
+        : target === 'map' ? cs.map
+            : isOem ? (T.w < 600 ? Math.max(32, Math.round(os.hud * T.w / 800)) : os.hud) : cs.hud;
+    const k = target === 'panel' ? ['signPanelX', 'signPanelY']
+        : target === 'map' ? ['signMapX', 'signMapY']
+            : isOem ? ['signOemHudX', 'signOemHudY'] : ['signHudX', 'signHudY'];
     const hasSaved = s && Number.isFinite(Number(s[k[0]])) && s[k[0]] !== null && Number.isFinite(Number(s[k[1]])) && s[k[1]] !== null;
+    const statusPlaceMatch = !status || !status.geometry || !status.geometry.place || status.geometry.place === (isOem ? 'oem' : 'map');
     let x, y;
-    if (hasSaved) { x = Math.round(Number(s[k[0]])); y = Math.round(Number(s[k[1]])); }
-    else if (g) { x = g.x; y = g.y; }
-    else if (target === 'map') { x = s && s.signSide === 'left' ? 200 : T.w - 200 - size; y = 36; }
-    else { x = s && s.signHudSide === 'right' ? 720 - size - 8 : 88; y = 98; }
+    if (hasSaved) {
+        x = Math.round(Number(s[k[0]]));
+        y = Math.round(Number(s[k[1]]));
+    } else if (g && statusPlaceMatch && g.size === size) {
+        x = g.x;
+        y = g.y;
+    } else if (target === 'panel') {
+        x = OEM_PANEL_CENTER.cx - Math.round(size / 2);
+        y = OEM_PANEL_CENTER.cy - Math.round(size / 2);
+    } else if (target === 'map') {
+        x = s && s.signSide === 'left' ? 200 : T.w - 200 - size;
+        y = 36;
+    } else if (isOem) {
+        const seen = (g && g.seen) || {
+            x: Math.round(80 * T.w / 800), y: Math.round(90 * T.h / 480),
+            w: Math.round(640 * T.w / 800), h: Math.round(300 * T.h / 480),
+        };
+        const cx = Math.round(OEM_HUD_CENTER.cx * T.w / 800);
+        const cy = Math.round(OEM_HUD_CENTER.cy * T.h / 480);
+        x = Math.max(seen.x, Math.min(seen.x + seen.w - size, cx - Math.round(size / 2)));
+        y = Math.max(seen.y, Math.min(seen.y + seen.h - size, cy - Math.round(size / 2)));
+    } else {
+        x = s && s.signHudSide === 'right' ? 720 - size - 8 : 88;
+        y = 98;
+    }
+    x = Math.max(0, Math.min(T.w - size, x));
+    y = Math.max(0, Math.min(T.h - size, y));
     return { x, y, size, w: T.w, h: T.h, placed: !!hasSaved };
 }
 
@@ -516,8 +550,9 @@ function signReport(st, s) {
     }
     const shown = st.shown || [];
     const xcFront = !!(st.xinhan && st.xinhan.front);
+    const mapLabel = 'đồng hồ' + (xcFront ? ' (trên cam trước)' : st.cluster_target === 'panel' ? ' (vị trí gốc BMW)' : '');
     lines.push({
-        text: 'Hiển thị: ' + (shown.length ? shown.map((x) => (x === 'map' ? ('đồng hồ' + (xcFront ? ' (trên cam trước)' : '')) : 'HUD')).join(' + ') : 'chưa hiện trên đồng hồ/HUD'),
+        text: 'Hiển thị: ' + (shown.length ? shown.map((x) => (x === 'map' ? mapLabel : 'HUD')).join(' + ') : 'chưa hiện trên đồng hồ/HUD'),
         kind: shown.length ? 'go' : 'dim',
     });
 
@@ -555,5 +590,5 @@ module.exports = {
     decode, decodeReverse, decodeNight, field, createBlinker, camState, parseTargets, zoomCrop,
     viewConfig, frontConfig, allRect, plan, CONTROL, HEIGHTS, GAUGE, FRONT_SIZES, frontCrop, auxConfig,
     arWanted, arConfig, calib, CALIB, AR_NEAR_M, arNearM,
-    SIGN_SIZES, SIGN_TARGETS, signGeometry, signReport,
+    SIGN_SIZES, OEM_SIGN_SIZES, OEM_PANEL_CENTER, OEM_HUD_CENTER, SIGN_TARGETS, signGeometry, signReport,
 };

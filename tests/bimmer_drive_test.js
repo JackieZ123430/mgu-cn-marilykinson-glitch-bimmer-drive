@@ -87,10 +87,26 @@ function ok(cond, msg) {
         ok(drew === true && !!box && (Math.abs(box[1][0] - (pic.x + (UI.MAP.x + 224) * pic.k)) < 0.01), 'preview draws the four-camera box where the helper puts it');
     }
 
-    // Verify signPosReset null & undefined never coerce to x=0,y=0
+    // Verify signPosReset null & undefined never coerce to x=0,y=0, and verify OEM panel + HUD geometry defaults
     const gNull = L.signGeometry(null, { signMapX: null, signMapY: null, signSide: 'right' }, 'map');
     const gUndef = L.signGeometry(null, { signSide: 'right' }, 'map');
     ok(gNull.placed === false && gNull.x > 500 && gUndef.placed === false && gNull.x === gUndef.x, 'signGeometry ignores null/undefined saved coordinates cleanly');
+    const gOemPanel = L.signGeometry(null, { signPlace: 'oem', signPanelX: null, signPanelY: null, signSize: 'medium' }, 'panel');
+    const gOemHud = L.signGeometry(null, { signPlace: 'oem', signOemHudX: null, signOemHudY: null, signSize: 'medium' }, 'hud');
+    const gOemHudLg = L.signGeometry(null, { signPlace: 'oem', signSize: 'large' }, 'hud');
+    ok(gOemPanel.x === 516 && gOemPanel.y === 542 && gOemPanel.size === 80 && gOemPanel.w === 1920 && gOemPanel.h === 720,
+        'OEM panel default places medium sign on BMW lower-left shelf (516, 542, 80px)');
+    ok(gOemHud.x === 110 && gOemHud.y === 324 && gOemHud.size === 64 && gOemHudLg.x === 104 && gOemHudLg.y === 314 && gOemHudLg.size === 76,
+        'OEM HUD default places sign left of speed readout and clamps large inside HUD_SEEN');
+    const hsOemP = UI.hitSign(UI.SIGN_PICS_OEM.panel.x + 556 * UI.SIGN_PICS_OEM.panel.k, UI.SIGN_PICS_OEM.panel.y + 582 * UI.SIGN_PICS_OEM.panel.k, true);
+    const hsOemH = UI.hitSign(UI.SIGN_PICS_OEM.hud.x + 142 * UI.SIGN_PICS_OEM.hud.k, UI.SIGN_PICS_OEM.hud.y + 356 * UI.SIGN_PICS_OEM.hud.k, true);
+    const hsOemF40 = UI.hitSign(UI.SIGN_PICS_OEM.hud.x + 85 * (UI.SIGN_PICS_OEM.hud.k * 800 / 480), UI.SIGN_PICS_OEM.hud.y + 178 * (UI.SIGN_PICS_OEM.hud.k * 800 / 480), true, { w: 480, h: 240 });
+    const gSizeSwap = L.signGeometry({ geometry: { place: 'oem', panel: { x: 516, y: 542, size: 80 } } }, { signPlace: 'oem', signSize: 'large' }, 'panel');
+    ok(hsOemP && hsOemP.target === 'panel' && Math.abs(hsOemP.x - 556) < 2 && hsOemH && hsOemH.target === 'hud' && Math.abs(hsOemH.x - 142) < 2
+        && hsOemF40 && hsOemF40.target === 'hud' && Math.abs(hsOemF40.x - 85) < 2,
+        'UI.hitSign maps panel and HUD (including F-series 480x240) touch coordinates in OEM mode');
+    ok(gSizeSwap.size === 96 && gSizeSwap.x === 508 && gSizeSwap.y === 534,
+        'signGeometry re-centers immediately when signSize changes despite stale status.json size');
 }
 
 /* ---- 2. Streamlined 5-Row Grouped Settings Menu & Manifest Validation (`app.json` + `sheet.js`) ---- */
@@ -205,12 +221,13 @@ function ok(cond, msg) {
     }, now);
     Object.assign(BD.vmhud, { transport: 'usb', connected: true, model: 'H1N', at: now, limit: 50, next: 60, hint: 'Camera giám sát', usbDev: '/dev/ttyACM1' });
 
-    const mkCtrl = (source) => ({
+    const mkCtrl = (source, place) => ({
         pvFresh: false, pvDrag: null, appSpeed: 40,
         signDesired: {
-            on: true, show: 'both', side: 'right', hudSide: 'left', size: 'medium',
+            on: true, place: place || 'oem', show: 'both', side: 'right', hudSide: 'left', size: 'medium',
             source, vmhud: source !== 'bmw_only', camera: source !== 'vietmap_only', bmwMap: source !== 'vietmap_only',
-            empty: 'dashes', frontcam: true, minLimit: 10, warn: 5, mapPos: null, hudPos: null,
+            empty: 'dashes', frontcam: true, minLimit: 10, warn: 5,
+            panelPos: null, mapPos: null, oemHudPos: null, hudPos: null,
         },
     });
     const dAuto = BD.decideSigns(mkCtrl('auto'), null, false, now);
@@ -287,14 +304,28 @@ function ok(cond, msg) {
     ok(repNull.hud === null && repNull.vmhudLimit === null && repNull.lines[0].text.indexOf('chưa chạy') >= 0,
         'signReport handles null status cleanly with hud=null');
 
-    // Camera ahead from the USB bridge: alert layers beside the sign
+    // Camera ahead from the USB bridge: OEM places alert right of panel sign & directly ABOVE lower-left HUD sign
     Object.assign(BD.vmhud, { transport: 'usb', connected: true, model: 'H1N', at: now, limit: 50, alert: { type: 1, dist: 347, speed: 60 } });
-    const dAl = BD.decideSigns(mkCtrl('vietmap'), null, false, now);
-    ok(dAl.alert && dAl.hudAlert.metres === 350 && dAl.mapAlert.metres === null
-        && Math.abs(dAl.mapAlert.x - dAl.map.x) >= dAl.map.size && Math.abs(dAl.hudAlert.x - dAl.hud.x) >= dAl.hud.size && dAl.mapAlert.y === dAl.map.y,
-        'decideSigns puts the camera alert beside the sign (metres on the HUD only)');
+    const dAl = BD.decideSigns(mkCtrl('vietmap', 'oem'), null, false, now);
+    ok(dAl.alert
+        && dAl.panel.x === 516 && dAl.panel.y === 542 && dAl.panel.size === 80
+        && dAl.panelAlert.x === 606 && dAl.panelAlert.y === 542 && dAl.panelAlert.metres === null
+        && dAl.hud.x === 110 && dAl.hud.y === 324 && dAl.hud.size === 64
+        && dAl.hudAlert.metres === 350 && dAl.hudAlert.x === 110 && dAl.hudAlert.y === 252,
+        'decideSigns places OEM panel/hud signs and puts OEM HUD alert above sign');
+    // Classic map-mode places map/mapAlert and gates visibility on woc.map / woc.hud
+    const dAlMap = BD.decideSigns(mkCtrl('vietmap', 'map'), null, false, now);
+    ok(dAlMap.map.visible === false && dAlMap.hud.visible === false
+        && Math.abs(dAlMap.mapAlert.x - dAlMap.map.x) >= dAlMap.map.size
+        && Math.abs(dAlMap.hudAlert.x - dAlMap.hud.x) >= dAlMap.hud.size
+        && dAlMap.mapAlert.y === dAlMap.map.y,
+        'decideSigns classic map mode keeps horizontal alert beside sign and respects woc gating');
+    // F-series 480x240 HUD proportional scaling
+    const gF40 = BD.geometry({ place: 'oem', size: 'medium', side: 'right', hudSide: 'left' }, null, { hud: { w: 480, h: 240 } });
+    ok(gF40.hudW === 480 && gF40.hudH === 240 && gF40.hud.x >= gF40.hudSeen.x && gF40.hud.y + gF40.hud.size <= gF40.hudSeen.y + gF40.hudSeen.h,
+        'geometry scales OEM HUD placement proportionally for F-series 480x240 HUD');
     BD.vmhud.alert = null;
-    ok(BD.decideSigns(mkCtrl('vietmap'), null, false, now).hudAlert.visible === false, 'no camera ahead: no alert layer');
+    ok(BD.decideSigns(mkCtrl('vietmap', 'oem'), null, false, now).hudAlert.visible === false, 'no camera ahead: no alert layer');
     BD._reset();
 }
 
@@ -353,26 +384,30 @@ function ok(cond, msg) {
     ok(pxDash[mid] < 40 && pxDash[mid + 3] === 255, 'OEM 3-dash sign draws crisp dark middle dash');
 
     const theme = themes.theme('m_tricolour');
-    for (let page = 0; page < 5; page++) {
-        const cv = new Recorder(UI.W, UI.H);
-        UI.draw(cv, G, theme, {
-            page, posMode: page === 2 ? 'sign' : 'cam', edit: 'left', signEditing: 'map',
-            enabled: true, round: true, gauge: true, front: 'theo AR', signOn: true, signEmpty: 'dashes',
-            signLimit: 60, signDashes: false,
-            signMap: { x: 760, y: 36, size: 128, w: 1088, h: 480, placed: false },
-            signHud: { x: 88, y: 98, size: 80, w: 800, h: 480, placed: false },
-            discs: { left: { x: 220, y: 240, w: 320, h: 320 }, right: { x: 1380, y: 240, w: 320, h: 320 } },
-            rows: [{ label: 'Xi nhan', text: 'Tắt', kind: 'dim' }],
-            signReport: {
-                limit: 60, source: 'vmhud',
-                hud: { connected: true, transport: 'usb', model: 'H1N', usbName: 'ttyACM1', alert: { type: 1, dist: 350 }, hint: 'Camera giám sát' },
-                lines: [{ text: 'VietMap HUD (USB): đã nối H1N', kind: 'go' }], note: 'Đang hiện',
-            },
-            calCam: 'front', calRows: [{ key: 'calH', label: 'Độ cao', text: '70 cm' }],
-            navRows: [{ label: 'Nguồn', text: 'Apple CarPlay', kind: 'go' }],
-        }, {});
-        ok(cv.w === UI.W && cv.h === UI.H, 'UI tab ' + page + ' renders cleanly');
-    }
+    ['oem', 'map'].forEach((sPlace) => {
+        for (let page = 0; page < 5; page++) {
+            const cv = new Recorder(UI.W, UI.H);
+            UI.draw(cv, G, theme, {
+                page, posMode: page === 2 ? 'sign' : 'cam', edit: 'left',
+                signPlace: sPlace, signEditing: sPlace === 'oem' ? 'panel' : 'map',
+                enabled: true, round: true, gauge: true, front: 'theo AR', signOn: true, signEmpty: 'dashes',
+                signLimit: 60, signDashes: false,
+                signCluster: sPlace === 'oem' ? { x: 516, y: 542, size: 80, w: 1920, h: 720, placed: false } : { x: 760, y: 36, size: 128, w: 1088, h: 480, placed: false },
+                signMap: sPlace === 'oem' ? { x: 516, y: 542, size: 80, w: 1920, h: 720, placed: false } : { x: 760, y: 36, size: 128, w: 1088, h: 480, placed: false },
+                signHud: sPlace === 'oem' ? { x: 110, y: 324, size: 64, w: 800, h: 480, placed: false } : { x: 88, y: 98, size: 80, w: 800, h: 480, placed: false },
+                discs: { left: { x: 220, y: 240, w: 320, h: 320 }, right: { x: 1380, y: 240, w: 320, h: 320 } },
+                rows: [{ label: 'Xi nhan', text: 'Tắt', kind: 'dim' }],
+                signReport: {
+                    limit: 60, source: 'vmhud',
+                    hud: { connected: true, transport: 'usb', model: 'H1N', usbName: 'ttyACM1', alert: { type: 1, dist: 350 }, hint: 'Camera giám sát' },
+                    lines: [{ text: 'VietMap HUD (USB): đã nối H1N', kind: 'go' }], note: 'Đang hiện',
+                },
+                calCam: 'front', calRows: [{ key: 'calH', label: 'Độ cao', text: '70 cm' }],
+                navRows: [{ label: 'Nguồn', text: 'Apple CarPlay', kind: 'go' }],
+            }, {});
+            ok(cv.w === UI.W && cv.h === UI.H, 'UI tab ' + page + ' (' + sPlace + ') renders cleanly');
+        }
+    });
 
     // Tab 1 HUD card variants: waiting USB, disconnected, and null helper state
     [
@@ -591,7 +626,7 @@ setInterval(() => {
     await sleep(400);
 
     const st0 = JSON.parse(fs.readFileSync(path.join(runDir, 'status.json'), 'utf8'));
-    ok(st0.version === '1.2.2' && st0.shown.indexOf('map') >= 0, 'v1.2.2 coordinator renders map layer while waze-on-cluster is suspended');
+    ok(st0.version === '1.2.3' && st0.shown.indexOf('map') >= 0 && st0.cluster_target === 'panel' && st0.geometry.place === 'oem', 'v1.2.3 coordinator renders OEM panel layer without waiting for waze-on-cluster');
     ok(st0.phone === undefined && st0.pairing === undefined && st0.port === undefined && st0.firewall === undefined && st0.screen === undefined,
         'status.json omits obsolete phone, pairing, port, firewall, and screen fields');
     ok(selectedAdapter === '/org/bluez/hci1' && seenAliasWrites.length === 0, 'dbus-bluez-hud prefers secondary hci1 over hci0 and never renames Adapter1.Alias');
@@ -599,7 +634,7 @@ setInterval(() => {
     ok(fullHudReply.toString('utf8').indexOf('MODEL:H1N,HW:1.0,FW:1.0,PROTOCOL:2.2.2') >= 0, 'dbus-bluez-hud emits chunked PropertiesChanged HUDInfo reply over D-Bus');
     ok(st0.vmhud && st0.vmhud.connected === true && st0.vmhud.bleState === 'advertising' && st0.vmhud.bleDetail === 'hci1 ok' && st0.vmhud.limit === 80 && st0.limit === 80 && st0.source === 'vmhud',
         'Live BlueZ GATT VietMap HUD connection updates cluster sign to 80 km/h with source=vmhud');
-    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.2.2', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
+    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.2.3', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
 
     // Test ESP32 USB Serial Bridge: must IGNORE BMW internal ttyACM0 (no allowlisted idVendor) and ACCEPT ESP32 VID 303a
     const mockSysTty = path.join(tmp, 'sys-tty');
@@ -809,11 +844,11 @@ setInterval(() => {
     // Verify component.json files exist on disk and obsolete OCR files are removed
     const comp = JSON.parse(fs.readFileSync(path.join(__dirname, '../tools/bimmer-drive/component.json'), 'utf8'));
     const compFiles = comp.files.map((f) => f.path);
-    ok(comp.version === '1.2.2'
+    ok(comp.version === '1.2.3'
         && compFiles.indexOf('alert-icons.json') >= 0
         && compFiles.every((f) => fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f)))
         && ['signread.js', 'jpeg.js', 'digit-templates.json'].every((f) => compFiles.indexOf(f) < 0 && !fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f))),
-        'component.json v1.2.2 lists alert-icons.json and only existing files, omitting removed OCR files');
+        'component.json v1.2.3 lists alert-icons.json and only existing files, omitting removed OCR files');
 
     const sockPath = path.join(runDir, 'app', 'ctl.sock');
     ok(fs.existsSync(sockPath), 'Unix control socket ctl.sock created');
@@ -822,7 +857,7 @@ setInterval(() => {
             cl.write(JSON.stringify({
                 at: new Date().toISOString(), seq: 1, view: 'front',
                 config: { target: 'panel', w: 640, h: 288, x: 640, y: 216, fps: 10 },
-                signs: { mode: 'on', show: 'both', empty: 'dashes', frontcam: 'on', source: 'vietmap' },
+                signs: { mode: 'on', place: 'oem', show: 'both', empty: 'dashes', frontcam: 'on', source: 'vietmap' },
                 vmc: { mode: 'off', view: 'fit' },
             }) + '\n');
             cl.end(resolve);
@@ -831,7 +866,15 @@ setInterval(() => {
     });
     await sleep(300);
     const st1 = JSON.parse(fs.readFileSync(path.join(runDir, 'status.json'), 'utf8'));
-    ok(st1.limit === 80 && st1.settings.source === 'vietmap' && st1.cluster_target === 'panel' && st1.xinhan.front === true, 'front camera on panel seamlessly moves speed sign to panel target in <1ms');
+    ok(st1.limit === 80 && st1.settings.source === 'vietmap' && st1.cluster_target === 'panel' && st1.xinhan.front === true
+        && st1.geometry && st1.geometry.place === 'oem' && st1.geometry.panel.x === 516 && st1.geometry.panel.y === 542
+        && st1.geometry.hud.x === 110 && st1.geometry.hud.y === 324,
+        'OEM mode renders speed sign on panel (516,542) and HUD (110,324) cleanly in <1ms');
+    const crInst = require(fakeCrPath).instances[0];
+    const panelSignLayer = crInst && crInst.ops.find((o) => o.op === 'image' && o.opts.target === 'panel' && o.opts.x === 516 && o.opts.y === 542);
+    const hudSignLayer = crInst && crInst.ops.find((o) => o.op === 'image' && o.opts.target === 'hud' && o.opts.x === 110 && o.opts.y === 324);
+    ok(!!panelSignLayer && panelSignLayer.opts.guide_hold === undefined && !!hudSignLayer,
+        'cluster-render receives OEM panel (without guide_hold) and HUD image layers');
 
     fs.writeFileSync(path.join(anhRoot, 'data', 'wake.json'), JSON.stringify({ at: Date.now() }));
     for (let i = 0; i < 30 && !fs.existsSync(wakeFlag); i++) await sleep(50);
@@ -860,9 +903,10 @@ setInterval(() => {
         const ctrlOnly = {
             pvFresh: false, pvDrag: null, appSpeed: 40,
             signDesired: {
-                on: true, show: 'both', side: 'right', hudSide: 'left', size: 'medium',
+                on: true, place: 'oem', show: 'both', side: 'right', hudSide: 'left', size: 'medium',
                 source: 'vietmap_only', vmhud: true, camera: false, bmwMap: false,
-                empty: 'dashes', frontcam: true, minLimit: 10, warn: 5, mapPos: null, hudPos: null,
+                empty: 'dashes', frontcam: true, minLimit: 10, warn: 5,
+                panelPos: null, mapPos: null, oemHudPos: null, hudPos: null,
             },
         };
         BD.vmhud.connected = true;
@@ -874,23 +918,35 @@ setInterval(() => {
         BD.vmhud.limit = null;
         const dOff = BD.decideSigns(ctrlOnly, null, false, tNow);
         ok(dOff.limit === null && dOff.why === 'no hud yet', 'disconnected vmhud reports "no hud yet"');
-        // Non-camera navAlert (e.g. residential area) & excluded toll suppression in decideSigns
         BD.vmhud.connected = true;
         BD.vmhud.limit = 60;
         BD.vmhud.at = tNow;
+        BD.vmhud.alert = { type: 1, dist: 200, speed: 60 };
+        BD.vmhud.navAlert = null;
+        const dOemLive = BD.decideSigns(ctrlOnly, null, false, tNow);
+        ok(dOemLive.panel.visible === true && dOemLive.map.visible === false && dOemLive.hud.visible === true
+            && dOemLive.panelAlert.visible === true && dOemLive.hudAlert.visible === true
+            && dOemLive.hudAlert.x === 110 && dOemLive.hudAlert.y === 252 && dOemLive.panelAlert.x === 606,
+            'OEM mode with renderer installed shows panel/hud signs & alerts without requiring WOC');
+        const ctrlNoFront = Object.assign({}, ctrlOnly, { signDesired: Object.assign({}, ctrlOnly.signDesired, { frontcam: false }) });
+        const dFrontOff = BD.decideSigns(ctrlNoFront, { shown: 1, view: 'front', layer: 'shown', target: 'panel' }, true, tNow);
+        const dFrontOn = BD.decideSigns(ctrlOnly, { shown: 1, view: 'front', layer: 'shown', target: 'panel' }, true, tNow);
+        ok(dFrontOff.panel.visible === false && dFrontOff.panelAlert.visible === false && dFrontOn.panel.visible === true && dFrontOn.panelAlert.visible === true,
+            'OEM mode respects signFrontcam=off when front camera is shown on cluster');
+        // Non-camera navAlert (e.g. residential area) & toll alerts in OEM decideSigns (panelAlert + hudAlert)
         BD.vmhud.alert = null;
         BD.vmhud.navAlert = { kind: 'res_in', ignored: false, dist: 240, text: 'Sắp Vào K. Dân cư', at: tNow };
         const dRes = BD.decideSigns(ctrlOnly, null, false, tNow);
-        ok(dRes.hudAlert.kind === 'res_in' && dRes.hudAlert.metres === 240 && dRes.mapAlert.kind === 'res_in',
-            'decideSigns renders standalone cmd 0x40 residential alert when cmd 0x01 has no camera tuple');
+        ok(dRes.hudAlert.kind === 'res_in' && dRes.hudAlert.metres === 240 && dRes.panelAlert.kind === 'res_in' && dRes.panelAlert.visible === true,
+            'decideSigns renders standalone cmd 0x40 residential alert on OEM panel & HUD');
         BD.vmhud.alert = null;
         BD.vmhud.navAlert = { kind: 'toll_etc', ignored: false, dist: 310, text: 'Trạm thu phí ETC', at: tNow };
         const dToll = BD.decideSigns(ctrlOnly, null, false, tNow);
-        ok(dToll.hudAlert.kind === 'toll_etc' && dToll.hudAlert.metres === 310 && dToll.mapAlert.kind === 'toll_etc',
-            'decideSigns renders ETC toll alert cleanly across cluster and HUD');
+        ok(dToll.hudAlert.kind === 'toll_etc' && dToll.hudAlert.metres === 310 && dToll.panelAlert.kind === 'toll_etc' && dToll.panelAlert.visible === true,
+            'decideSigns renders ETC toll alert cleanly across OEM panel and HUD');
         BD.vmhud.navAlert = { kind: 'toll_etc', ignored: false, dist: 310, text: 'Trạm thu phí ETC', at: tNow - 10000 };
         const dExpired = BD.decideSigns(ctrlOnly, null, false, tNow);
-        ok(dExpired.alert === null && dExpired.mapAlert.visible === false && dExpired.hudAlert.visible === false,
+        ok(dExpired.alert === null && dExpired.panelAlert.visible === false && dExpired.mapAlert.visible === false && dExpired.hudAlert.visible === false,
             'decideSigns expires stale navAlert after VMHUD_NAV_ALERT_STALE_MS');
         BD._reset();
     }

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * bimmer-drive.js - Unified Root Cluster & Camera Coordinator for BMW MGU iDrive 7 (`1.2.2`).
+ * bimmer-drive.js - Unified Root Cluster & Camera Coordinator for BMW MGU iDrive 7 (`1.2.3`).
  *
  * Replaces THREE separate 24/7 systemd services (`xinhan-cam`, `vietmap-signs`, `vietmap-cluster`)
  * and TWO child Node workers (`nav.js`, `probe.js` unless diagnostic probing is explicitly enabled)
@@ -28,7 +28,7 @@ const wocMirror = require('./woc-mirror');
 const vmHud = require('./vm-hud');
 const dbusBluezHud = require('./dbus-bluez-hud');
 
-const VERSION = '1.2.2';
+const VERSION = '1.2.3';
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
 
 const CFG = {
@@ -79,12 +79,15 @@ const CTL_SOCK = () => path.join(APP_RUN(), 'ctl.sock');
 
 const MAP_W = 1088, MAP_H = 480, PANEL_W = 1920, PANEL_H = 720, PANEL_MAP_X = 416, PANEL_MAP_Y = 120, HUD_W = 800, HUD_H = 480;
 const SIZES = { small: { map: 96, hud: 64 }, medium: { map: 128, hud: 80 }, large: { map: 160, hud: 100 } };
+const OEM_SIZES = { small: { panel: 68, hud: 52 }, medium: { panel: 80, hud: 64 }, large: { panel: 96, hud: 76 } };
+const OEM_PANEL_CENTER = { cx: 556, cy: 582 };
+const OEM_HUD_CENTER = { cx: 142, cy: 356 };
 const HUD_SEEN = { x: 80, y: 90, w: 640, h: 300 };
 const MAP_EDGE_X = 200, MAP_TOP = 36;
 const PREVIEW_LIMIT = 60;
 
 const SIGN_DEFAULTS = {
-    mode: 'on', show: 'both', side: 'right', hudSide: 'left', size: 'medium',
+    mode: 'on', place: 'oem', show: 'both', side: 'right', hudSide: 'left', size: 'medium',
     source: 'auto', warn: '5', camera: 'on', probe: 'off', bmwmap: 'on',
     empty: 'dashes', frontcam: 'on', minLimit: '10',
 };
@@ -608,35 +611,110 @@ function wocStatus(now) {
     };
 }
 
-function geometry(d, woc) {
+function parseTargetSizes(text) {
+    const out = {};
+    String(text || '').split(',').forEach((part) => {
+        const m = /^([a-z0-9_]+):(\d+)x(\d+)$/i.exec(part.trim());
+        if (m) out[m[1]] = { w: Number(m[2]), h: Number(m[3]) };
+    });
+    return out;
+}
+
+function geometry(d, woc, targetSizes) {
+    const isOem = !d || d.place !== 'map';
     const s = SIZES[d.size] || SIZES.medium;
+    const os = OEM_SIZES[d.size] || OEM_SIZES.medium;
+
+    /* classic 1088x480 map-area sign */
     const map = { size: s.map, y: MAP_TOP, x: d.side === 'left' ? MAP_EDGE_X : MAP_W - MAP_EDGE_X - s.map };
-    const b = (woc && woc.hudBox) || { x: 173, y: 140, w: 453, h: 200 };
-    let x0 = Math.max(b.x, HUD_SEEN.x), y0 = Math.max(b.y, HUD_SEEN.y);
-    let x1 = Math.min(b.x + b.w, HUD_SEEN.x + HUD_SEEN.w), y1 = Math.min(b.y + b.h, HUD_SEEN.y + HUD_SEEN.h);
-    if (x1 - x0 < s.hud + 16 || y1 - y0 < s.hud + 16) {
-        x0 = HUD_SEEN.x; y0 = HUD_SEEN.y; x1 = HUD_SEEN.x + HUD_SEEN.w; y1 = HUD_SEEN.y + HUD_SEEN.h;
-    }
-    const hud = { size: s.hud, y: y0 + 8, x: d.hudSide === 'right' ? x1 - s.hud - 8 : x0 + 8 };
     if (d.mapPos) { map.x = d.mapPos.x; map.y = d.mapPos.y; }
-    if (d.hudPos) { hud.x = d.hudPos.x; hud.y = d.hudPos.y; }
     map.x = Math.max(0, Math.min(MAP_W - s.map, map.x));
     map.y = Math.max(0, Math.min(MAP_H - s.map, map.y));
-    hud.x = Math.max(0, Math.min(HUD_W - s.hud, hud.x));
-    hud.y = Math.max(0, Math.min(HUD_H - s.hud, hud.y));
-    /* the camera alert sits beside the sign, on the side away from the edge the sign is nearest to */
+
+    /* HUD dimensions & scaled visible viewport (supports 800x480 slot 0x323 and 480x240 F-series slot 0x373) */
+    const hudT = (targetSizes && targetSizes.hud && targetSizes.hud.w > 0 && targetSizes.hud.h > 0)
+        ? targetSizes.hud : { w: HUD_W, h: HUD_H };
+    const hudW = hudT.w, hudH = hudT.h;
+    const hudSeen = {
+        x: Math.round(HUD_SEEN.x * hudW / HUD_W),
+        y: Math.round(HUD_SEEN.y * hudH / HUD_H),
+        w: Math.round(HUD_SEEN.w * hudW / HUD_W),
+        h: Math.round(HUD_SEEN.h * hudH / HUD_H),
+    };
+
+    /* panel (1920x720) sign: OEM bottom-left BMW SLI shelf vs classic map-offset when frontcam is on panel */
+    let panel;
+    if (isOem) {
+        const pSize = os.panel;
+        let px = OEM_PANEL_CENTER.cx - Math.round(pSize / 2);
+        let py = OEM_PANEL_CENTER.cy - Math.round(pSize / 2);
+        if (d.panelPos) { px = d.panelPos.x; py = d.panelPos.y; }
+        panel = {
+            size: pSize,
+            x: Math.max(0, Math.min(PANEL_W - pSize, px)),
+            y: Math.max(0, Math.min(PANEL_H - pSize, py)),
+        };
+    } else {
+        panel = {
+            size: map.size,
+            x: Math.max(0, Math.min(PANEL_W - map.size, PANEL_MAP_X + map.x)),
+            y: Math.max(0, Math.min(PANEL_H - map.size, PANEL_MAP_Y + map.y)),
+        };
+    }
+
+    /* HUD sign: OEM lower-left beside factory speed readout vs classic WOC HUD box corner */
+    let hud;
+    if (isOem) {
+        const hSize = hudW < 600 ? Math.max(32, Math.round(os.hud * hudW / HUD_W)) : os.hud;
+        const cx = Math.round(OEM_HUD_CENTER.cx * hudW / HUD_W);
+        const cy = Math.round(OEM_HUD_CENTER.cy * hudH / HUD_H);
+        let hx = Math.max(hudSeen.x, Math.min(hudSeen.x + hudSeen.w - hSize, cx - Math.round(hSize / 2)));
+        let hy = Math.max(hudSeen.y, Math.min(hudSeen.y + hudSeen.h - hSize, cy - Math.round(hSize / 2)));
+        if (d.oemHudPos) { hx = d.oemHudPos.x; hy = d.oemHudPos.y; }
+        hud = {
+            size: hSize,
+            x: Math.max(0, Math.min(hudW - hSize, hx)),
+            y: Math.max(0, Math.min(hudH - hSize, hy)),
+        };
+    } else {
+        const b = (woc && woc.hudBox) || { x: 173, y: 140, w: 453, h: 200 };
+        let x0 = Math.max(b.x, HUD_SEEN.x), y0 = Math.max(b.y, HUD_SEEN.y);
+        let x1 = Math.min(b.x + b.w, HUD_SEEN.x + HUD_SEEN.w), y1 = Math.min(b.y + b.h, HUD_SEEN.y + HUD_SEEN.h);
+        if (x1 - x0 < s.hud + 16 || y1 - y0 < s.hud + 16) {
+            x0 = HUD_SEEN.x; y0 = HUD_SEEN.y; x1 = HUD_SEEN.x + HUD_SEEN.w; y1 = HUD_SEEN.y + HUD_SEEN.h;
+        }
+        hud = { size: s.hud, y: y0 + 8, x: d.hudSide === 'right' ? x1 - s.hud - 8 : x0 + 8 };
+        if (d.hudPos) { hud.x = d.hudPos.x; hud.y = d.hudPos.y; }
+        hud.x = Math.max(0, Math.min(hudW - s.hud, hud.x));
+        hud.y = Math.max(0, Math.min(hudH - s.hud, hud.y));
+    }
+
+    /* Alert icon: horizontally beside the sign, except in OEM lower-left HUD where the factory speed readout sits to the right */
     const beside = (pos, size, total) => {
         const gap = Math.round(size * 0.12);
         const right = pos.x + size + gap, left = pos.x - size - gap;
         const x = pos.x + size / 2 < total / 2 ? (right + size <= total ? right : left) : (left >= 0 ? left : right);
         return { size, y: pos.y, x: Math.max(0, Math.min(total - size, x)) };
     };
-    return { map, hud, mapAlert: beside(map, s.map, MAP_W), hudAlert: beside(hud, s.hud, HUD_W) };
+    const hudGap = Math.round(hud.size * 0.12);
+    const oemLowerLeftHud = isOem && hud.x < Math.round(hudW * 0.28) && hud.y > Math.round(hudH * 0.5)
+        && hud.y - hud.size - hudGap >= hudSeen.y;
+    const hudAlert = oemLowerLeftHud
+        ? { size: hud.size, x: hud.x, y: hud.y - hud.size - hudGap }
+        : beside(hud, hud.size, hudW);
+
+    return {
+        map, panel, hud,
+        mapAlert: beside(map, map.size, MAP_W),
+        panelAlert: beside(panel, panel.size, PANEL_W),
+        hudAlert,
+        hudW, hudH, hudSeen,
+    };
 }
 
 /* ---------------- cluster-render Sign Overlay Layers & Overspeed Opacity Pulse ---------------- */
 
-const renderer = { installed: false, connected: false, backend: null, error: null, layers: {}, targets: {} };
+const renderer = { installed: false, connected: false, backend: null, error: null, layers: {}, targets: {}, targetSizes: {} };
 let cr = null;
 const layers = {};
 const BLINK = { frameMs: 50, cycleMs: 1000, minOpacity: 0.25 };
@@ -677,7 +755,12 @@ function startRenderer() {
     renderer.installed = true;
     renderer.error = null;
     cr = new ClusterRender('bimmer-drive-signs', CFG.crSocket || undefined);
-    cr.on('ready', () => { renderer.connected = true; renderer.backend = cr.backend || null; log('cluster-render: connected (' + cr.backend + ', ' + cr.targets + ')'); });
+    cr.on('ready', () => {
+        renderer.connected = true;
+        renderer.backend = cr.backend || null;
+        renderer.targetSizes = parseTargetSizes(cr.targets);
+        log('cluster-render: connected (' + cr.backend + ', ' + cr.targets + ')');
+    });
     cr.on('disconnected', () => { renderer.connected = false; log('cluster-render: disconnected'); });
     cr.on('layer', (ref, state, reason) => {
         Object.keys(layers).forEach((t) => { if (layers[t].ref === ref) renderer.layers[t] = { state, reason: reason || null }; });
@@ -719,28 +802,31 @@ function applyLayers(want) {
     applyAlertLayers(want);
 }
 
-/* The camera alert: its own two layers (they do not blink with the sign) */
+/* The camera alert: its own layers (they do not blink with the sign) */
 const alertLayers = {};
 function applyAlertLayers(want) {
     if (!cr) return;
-    [['mapAlert', 'map'], ['hudAlert', 'hud']].forEach((pair) => {
+    [['mapAlert', 'map'], ['panelAlert', 'panel'], ['hudAlert', 'hud']].forEach((pair) => {
         const k = pair[0], target = pair[1], w = want[k];
         let L = alertLayers[k];
         if (!w || !w.visible) {
+            if (target === 'panel' && L) { cr.drop(L.ref); delete alertLayers[k]; return; }
             if (L && L.visible) { cr.set(L.ref, { visible: false }); L.visible = false; }
             return;
         }
         if (!L || L.size !== w.size) {
             if (L) cr.drop(L.ref);
-            const ref = cr.image({ target, klass: 'overlay', z: target === 'hud' ? 11 : 951, x: w.x, y: w.y, w: w.size, h: w.size,
-                iw: w.size, ih: w.size, visible: false, fps: 4, contend: false, guide_hold: w.guide });
+            const opts = { target, klass: 'overlay', z: target === 'hud' ? 11 : 951, x: w.x, y: w.y, w: w.size, h: w.size,
+                iw: w.size, ih: w.size, visible: false, fps: 4, contend: false };
+            if (target !== 'panel') opts.guide_hold = w.guide;
+            const ref = cr.image(opts);
             if (!ref) { renderer.error = 'cluster-render client refused the ' + k + ' layer'; return; }
             L = alertLayers[k] = { ref, size: w.size, x: w.x, y: w.y, key: null, visible: false, guide: w.guide };
         }
         const key = (w.kind || '') + ':' + (w.metres === null || w.metres === undefined ? '' : w.metres);
         if (L.key !== key) { cr.pixels(L.ref, null, alertPixels(w.size, w.metres, w.kind)); L.key = key; }
         if (L.x !== w.x || L.y !== w.y) { cr.set(L.ref, { x: w.x, y: w.y }); L.x = w.x; L.y = w.y; }
-        if (L.guide !== w.guide) { cr.set(L.ref, { guide_hold: w.guide }); L.guide = w.guide; }
+        if (target !== 'panel' && L.guide !== w.guide) { cr.set(L.ref, { guide_hold: w.guide }); L.guide = w.guide; }
         if (!L.visible) { cr.set(L.ref, { visible: true, opacity: 1 }); L.visible = true; }
     });
 }
@@ -806,10 +892,14 @@ function readControlState(app, now) {
     }
     const saved = app ? (readJson(path.join(app.root, 'data', 'settings.json')) || {}) : {};
     const signsRaw = (c && c.signs && typeof c.signs === 'object') ? c.signs : {
-        mode: saved.signMode, show: saved.signShow, empty: saved.signEmpty, frontcam: saved.signFrontcam,
+        mode: saved.signMode, place: saved.signPlace, show: saved.signShow, empty: saved.signEmpty, frontcam: saved.signFrontcam,
         side: saved.signSide, hudSide: saved.signHudSide, size: saved.signSize, source: saved.signSource,
         camera: saved.signCamera, bmwmap: saved.signBmwMap, minLimit: saved.signMinLimit,
-        warn: saved.signWarn, probe: saved.signProbe, mapX: saved.signMapX, mapY: saved.signMapY, hudX: saved.signHudX, hudY: saved.signHudY,
+        warn: saved.signWarn, probe: saved.signProbe,
+        panelX: saved.signPanelX, panelY: saved.signPanelY,
+        mapX: saved.signMapX, mapY: saved.signMapY,
+        oemHudX: saved.signOemHudX, oemHudY: saved.signOemHudY,
+        hudX: saved.signHudX, hudY: saved.signHudY,
     };
     const sv = Object.assign({}, SIGN_DEFAULTS);
     Object.keys(SIGN_DEFAULTS).forEach((k) => { if (signsRaw[k] !== undefined && signsRaw[k] !== null) sv[k] = signsRaw[k]; });
@@ -825,6 +915,7 @@ function readControlState(app, now) {
     const signDesired = {
         app: app ? app.id : null,
         on: sv.mode !== 'off',
+        place: sv.place === 'map' ? 'map' : 'oem',
         show: ['both', 'cluster', 'hud'].indexOf(sv.show) >= 0 ? sv.show : 'both',
         side: sv.side === 'left' ? 'left' : 'right',
         hudSide: sv.hudSide === 'right' ? 'right' : 'left',
@@ -838,14 +929,16 @@ function readControlState(app, now) {
         frontcam: sv.frontcam !== 'off',
         minLimit: Number(sv.minLimit) === 5 ? 5 : 10,
         warn: Object.prototype.hasOwnProperty.call(WARN_MAP, String(sv.warn)) ? WARN_MAP[String(sv.warn)] : 5,
+        panelPos: pos('panelX', 'panelY'),
         mapPos: pos('mapX', 'mapY'),
+        oemHudPos: pos('oemHudX', 'oemHudY'),
         hudPos: pos('hudX', 'hudY'),
     };
 
     // Sign placement preview / live drag
     const pv = c && c.preview && typeof c.preview === 'object' ? c.preview : null;
     const pvFresh = !!(pv && pv.at && now - Date.parse(pv.at) < 4000 && now >= Date.parse(pv.at) - 2000);
-    const pvDrag = pvFresh && pv.drag && (pv.drag.t === 'map' || pv.drag.t === 'hud') && Number.isFinite(pv.drag.x) && Number.isFinite(pv.drag.y)
+    const pvDrag = pvFresh && pv.drag && (pv.drag.t === 'panel' || pv.drag.t === 'map' || pv.drag.t === 'hud') && Number.isFinite(pv.drag.x) && Number.isFinite(pv.drag.y)
         ? { t: pv.drag.t, x: Math.round(pv.drag.x), y: Math.round(pv.drag.y) } : null;
 
     // VietMap Center Screen Mirror desired state
@@ -889,8 +982,14 @@ function ownSpeed(now) {
 
 function decideSigns(ctrl, nativeState, nativeFresh, now) {
     const d = Object.assign({}, ctrl.signDesired);
+    if (d.place !== 'map') d.place = 'oem';
+    const isOem = d.place !== 'map';
     camState.minLimit = d.minLimit;
-    if (ctrl.pvDrag) d[ctrl.pvDrag.t === 'map' ? 'mapPos' : 'hudPos'] = { x: ctrl.pvDrag.x, y: ctrl.pvDrag.y };
+    if (ctrl.pvDrag) {
+        if (ctrl.pvDrag.t === 'panel') d.panelPos = { x: ctrl.pvDrag.x, y: ctrl.pvDrag.y };
+        else if (ctrl.pvDrag.t === 'map') d.mapPos = { x: ctrl.pvDrag.x, y: ctrl.pvDrag.y };
+        else if (ctrl.pvDrag.t === 'hud') d[isOem ? 'oemHudPos' : 'hudPos'] = { x: ctrl.pvDrag.x, y: ctrl.pvDrag.y };
+    }
     const woc = wocStatus(now);
     const frontCamShown = !!(nativeFresh && nativeState && Number(nativeState.shown) === 1 && nativeState.view === 'front' && (!nativeState.layer || nativeState.layer === 'shown'));
     const frontTarget = frontCamShown ? (nativeState.target === 'panel' ? 'panel' : 'map') : null;
@@ -912,38 +1011,37 @@ function decideSigns(ctrl, nativeState, nativeFresh, now) {
         ? (vmhudLimit || camLimit || mapLimit || (placing ? PREVIEW_LIMIT : null))
         : (camLimit || vmhudLimit || mapLimit || (placing ? PREVIEW_LIMIT : null));
     const symbol = limit || (d.on && d.empty !== 'hide' && !placing ? '---' : null);
-    const g = geometry(d, woc);
+    const g = geometry(d, woc, renderer.targetSizes);
     const wantMap = d.on && d.show !== 'hud', wantHud = d.on && d.show !== 'cluster';
     const showOk = renderer.installed !== false && !!symbol;
     const spd = ownSpeed(now) !== null ? ownSpeed(now) : ctrl.appSpeed;
     const over = !!limit && !placing && d.warn !== null && spd !== null && spd > limit + d.warn;
-    const onPanel = frontOn && frontTarget === 'panel';
+    const onPanel = !isOem && frontOn && frontTarget === 'panel';
+    const oemClusterAllow = !frontCamShown || d.frontcam;
     const guideHold = woc.known && woc.guideHold === 0 ? 0 : 1;
 
-    const map = Object.assign({ visible: showOk && wantMap && clusterSurface && !onPanel, guide: guideHold }, g.map);
-    const panel = {
-        visible: showOk && wantMap && onPanel, guide: 1, size: g.map.size,
-        x: Math.max(0, Math.min(PANEL_W - g.map.size, PANEL_MAP_X + g.map.x)),
-        y: Math.max(0, Math.min(PANEL_H - g.map.size, PANEL_MAP_Y + g.map.y)),
-    };
-    const hud = Object.assign({ visible: showOk && wantHud && woc.hud, guide: guideHold }, g.hud);
+    const map = Object.assign({ visible: !isOem && showOk && wantMap && clusterSurface && !onPanel, guide: guideHold }, g.map);
+    const panel = Object.assign({ visible: isOem ? (showOk && wantMap && oemClusterAllow) : (showOk && wantMap && onPanel), guide: 1 }, g.panel);
+    const hud = Object.assign({ visible: isOem ? (showOk && wantHud) : (showOk && wantHud && woc.hud), guide: guideHold }, g.hud);
 
-    /* camera & road alerts (VietMap HUD cmd 0x01 refined by cmd 0x40): icon beside sign; on HUD with metres when > 0 */
+    /* camera & road alerts (VietMap HUD cmd 0x01 refined by cmd 0x40): icon beside/above sign; on HUD with metres when > 0 */
     const freshNav = (vmhud.navAlert && now - vmhud.navAlert.at <= VMHUD_NAV_ALERT_STALE_MS && now >= vmhud.navAlert.at - 2000) ? vmhud.navAlert : null;
     const alert = d.on && vmhudFresh && vmhud.connected && !placing ? vmHud.mergeAlerts(vmhud.alert, freshNav) : null;
     const alertOk = renderer.installed !== false && !!alert;
     const alertKind = alert ? vmHud.alertKind(alert) : null;
-    const mapAlert = Object.assign({ visible: alertOk && wantMap && clusterSurface && !onPanel, guide: guideHold, metres: null, kind: alertKind }, g.mapAlert);
-    const hudAlert = Object.assign({ visible: alertOk && wantHud && woc.hud, guide: guideHold, metres: alert && alert.dist ? alertMetres(alert.dist) : null, kind: alertKind }, g.hudAlert);
+    const mapAlert = Object.assign({ visible: !isOem && alertOk && wantMap && clusterSurface && !onPanel, guide: guideHold, metres: null, kind: alertKind }, g.mapAlert);
+    const panelAlert = Object.assign({ visible: isOem ? (alertOk && wantMap && oemClusterAllow) : (alertOk && wantMap && onPanel), guide: 1, metres: null, kind: alertKind }, g.panelAlert);
+    const hudAlert = Object.assign({ visible: isOem ? (alertOk && wantHud) : (alertOk && wantHud && woc.hud), guide: guideHold, metres: alert && alert.dist ? alertMetres(alert.dist) : null, kind: alertKind }, g.hudAlert);
 
     let why = '';
     if (!d.on) why = 'off in the app';
     else if (placing && !limit) why = '';
-    else if (placing) why = !renderer.installed ? 'cluster-render is not installed' : !woc.known && !frontCamShown ? 'Waze on cluster is not installed'
-        : !(wantMap && clusterSurface) && !(wantHud && woc.hud) ? 'Waze on cluster shows no map there' : '';
+    else if (placing) why = !renderer.installed ? 'cluster-render is not installed'
+        : (!isOem && !woc.known && !frontCamShown) ? 'Waze on cluster is not installed'
+            : (!isOem && !(wantMap && clusterSurface) && !(wantHud && woc.hud)) ? 'Waze on cluster shows no map there' : '';
     else if (!renderer.installed) why = 'cluster-render is not installed';
-    else if (limit && !woc.known && !frontCamShown) why = 'Waze on cluster is not installed';
-    else if (limit && !(wantMap && clusterSurface) && !(wantHud && woc.hud)) why = 'Waze on cluster shows no map there';
+    else if (limit && !isOem && !woc.known && !frontCamShown) why = 'Waze on cluster is not installed';
+    else if (limit && !isOem && !(wantMap && clusterSurface) && !(wantHud && woc.hud)) why = 'Waze on cluster shows no map there';
     else if (!limit && !vmhudAllowed) why = 'no sign on this road';
     else if (!limit && (!vmhud.at || !vmhud.connected)) why = d.bmwMap && camState.map.ready ? 'no sign on this road' : 'no hud yet';
     else if (!limit && !vmhudFresh) why = d.bmwMap && camState.map.ready ? 'no sign on this road' : 'the hud stopped sending';
@@ -951,7 +1049,8 @@ function decideSigns(ctrl, nativeState, nativeFresh, now) {
 
     return {
         d, woc, frontCamShown, frontTarget, placing, speed: spd, over, source, limit, symbol, map, panel, hud, why,
-        alert, mapAlert, hudAlert,
+        alert, mapAlert, panelAlert, hudAlert,
+        hudW: g.hudW, hudH: g.hudH, hudSeen: g.hudSeen,
     };
 }
 
@@ -1140,7 +1239,7 @@ function run() {
         const nativeFresh = !!(child && native && now - nativeAt < 3000);
         const s = decideSigns(ctrl, nativeFresh ? native : null, nativeFresh, now);
         if (CFG.camera) manageProbe(s.d.probe, now);
-        applyLayers({ symbol: s.symbol, map: s.map, panel: s.panel, hud: s.hud, warn: s.over, mapAlert: s.mapAlert, hudAlert: s.hudAlert });
+        applyLayers({ symbol: s.symbol, map: s.map, panel: s.panel, hud: s.hud, warn: s.over, mapAlert: s.mapAlert, panelAlert: s.panelAlert, hudAlert: s.hudAlert });
 
         const shown = [];
         if (s.map.visible || s.panel.visible) shown.push('map');
@@ -1149,7 +1248,9 @@ function run() {
 
         const statusKey = JSON.stringify([
             sentView, fps, nativeFresh ? native.shown : 0, nativeFresh ? native.layer : '', nativeFresh ? native.aux_shown : 0,
-            lastSignSummary, s.over, s.source, vmhud.connected, vmhud.limit, s.hudAlert.metres, s.mapAlert.kind, s.mapAlert.visible, s.hudAlert.visible, vmhud.bleState, vmhud.bleDetail, vmhud.usbDev,
+            lastSignSummary, s.over, s.source, s.d.place, vmhud.connected, vmhud.limit, s.hudAlert.metres,
+            s.panelAlert.kind, s.panelAlert.visible, s.mapAlert.kind, s.mapAlert.visible, s.hudAlert.visible,
+            vmhud.bleState, vmhud.bleDetail, vmhud.usbDev,
             vmc.on, vmc.running, vmc.error, navInfo.state, navInfo.last,
         ]);
         if (statusKey !== lastStatusKey || now - lastWriteAt >= 950) {
@@ -1183,7 +1284,7 @@ function run() {
                 limit: vmhud.limit,
                 alert: s.alert,
                 nav_alert: vmhud.navAlert,
-                alert_shown: [s.mapAlert.visible ? 'map' : null, s.hudAlert.visible ? 'hud' : null].filter(Boolean),
+                alert_shown: [(s.mapAlert.visible || s.panelAlert.visible) ? 'map' : null, s.hudAlert.visible ? 'hud' : null].filter(Boolean),
                 next: vmhud.next,
                 next_dist: vmhud.nextDist,
                 cam_type: vmhud.camType,
@@ -1205,8 +1306,10 @@ function run() {
             xinhan: { known: !!nativeObj, fresh: !!nativeObj, front: s.frontCamShown, target: s.frontTarget },
             placing: s.placing,
             geometry: {
+                place: s.d.place,
+                panel: { x: s.panel.x, y: s.panel.y, size: s.panel.size, w: PANEL_W, h: PANEL_H, placed: !!s.d.panelPos },
                 map: { x: s.map.x, y: s.map.y, size: s.map.size, w: MAP_W, h: MAP_H, placed: !!s.d.mapPos },
-                hud: { x: s.hud.x, y: s.hud.y, size: s.hud.size, w: HUD_W, h: HUD_H, placed: !!s.d.hudPos, seen: HUD_SEEN },
+                hud: { x: s.hud.x, y: s.hud.y, size: s.hud.size, w: s.hudW, h: s.hudH, placed: !!(s.d.place !== 'map' ? s.d.oemHudPos : s.d.hudPos), seen: s.hudSeen },
             },
             renderer: {
                 installed: renderer.installed, connected: renderer.connected, backend: renderer.backend, error: renderer.error,
@@ -1403,12 +1506,13 @@ if (require.main === module) {
 }
 
 module.exports = {
-    VERSION, CFG, SIZES, BLINK, drawSign, drawAlert, alertMetres, configLine, auxLine, arLine, geometry, wocStatus,
+    VERSION, CFG, SIZES, OEM_SIZES, OEM_PANEL_CENTER, OEM_HUD_CENTER, BLINK, drawSign, drawAlert, alertMetres, configLine, auxLine, arLine, geometry, wocStatus,
     vmhud, decideSigns, camState, readControlState, run, deactivate,
     _reset: () => {
         appCache = null; appScanAt = 0; anhCache = null; anhScanAt = 0;
         appRun.dir = null; appRun.checkedAt = 0; appRun.proc = null; appRun.procAt = 0;
         liveControl = null; liveControlDir = null; labelSeq = null;
+        renderer.targetSizes = {};
         Object.assign(vmhud, {
             transport: null, connected: false, model: null, at: 0,
             limit: null, next: null, nextDist: null, camType: null, camDist: null, hint: null, alert: null, navAlert: null,

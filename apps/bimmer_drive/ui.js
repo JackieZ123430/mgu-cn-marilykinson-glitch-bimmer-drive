@@ -18,7 +18,9 @@ const PANEL = { w: 1920, h: 720 };
 const MAP = { x: 416, y: 120, w: 1088, h: 480 };
 const PICS = [{ x: 48, y: 90, k: 0.39 }, { x: 48, y: 92, k: 0.49 }];
 const SIGN_PICS = { map: { x: 52, y: 128, k: 0.46 }, hud: { x: 604, y: 128, k: 0.46 } };
-const SIGN_TARGETS = { map: { w: 1088, h: 480 }, hud: { w: 800, h: 480 } };
+const SIGN_PICS_OEM = { panel: { x: 48, y: 136, k: 0.31 }, hud: { x: 668, y: 136, k: 0.46 } };
+const SIGN_TARGETS = { panel: { w: 1920, h: 720 }, map: { w: 1088, h: 480 }, hud: { w: 800, h: 480 } };
+const signPics = (isOem) => (isOem === false ? SIGN_PICS : SIGN_PICS_OEM);
 
 const nop = () => {};
 const kindColor = (t, kind) => (kind === 'go' ? (t.go || '#2fd27a') : kind === 'warn' ? (t.warn || '#ffb020') : kind === 'crit' ? (t.crit || '#ef2b2d') : t.dim);
@@ -29,11 +31,14 @@ function hitCluster(px, py) {
     return x >= 0 && y >= 0 && x <= PANEL.w && y <= PANEL.h ? { x, y } : null;
 }
 
-function hitSign(px, py) {
-    const list = ['map', 'hud'];
+function hitSign(px, py, isOem, hudTarget) {
+    const pics = signPics(isOem);
+    const list = Object.keys(pics);
     for (let i = 0; i < list.length; i++) {
-        const tg = list[i], p = SIGN_PICS[tg], T = SIGN_TARGETS[tg];
-        const x = (px - p.x) / p.k, y = (py - p.y) / p.k;
+        const tg = list[i], p = pics[tg];
+        const T = tg === 'hud' && hudTarget && hudTarget.w > 0 && hudTarget.h > 0 ? { w: hudTarget.w, h: hudTarget.h } : SIGN_TARGETS[tg];
+        const k = tg === 'hud' ? p.k * (SIGN_TARGETS.hud.w / T.w) : p.k;
+        const x = (px - p.x) / k, y = (py - p.y) / k;
         if (x >= 0 && y >= 0 && x <= T.w && y <= T.h) return { target: tg, x, y };
     }
     return null;
@@ -109,10 +114,12 @@ function drawCluster(cv, G, t, p, v, editingSide) {
     }
 
     // Draw live speed sign on the cluster schematic when enabled!
-    if (v.signOn && v.signMap) {
-        const sm = v.signMap;
-        const sr = Math.max(12, sm.size * k / 2);
-        drawSignDisc(cv, X(MAP.x + sm.x + sm.size / 2), Y(MAP.y + sm.y + sm.size / 2), sr, v.signLimit, t, G, v.signDashes);
+    const sc = v.signCluster || v.signMap;
+    if (v.signOn && sc) {
+        const sr = Math.max(10, sc.size * k / 2);
+        const cx = sc.w === PANEL.w ? X(sc.x + sc.size / 2) : X(MAP.x + sc.x + sc.size / 2);
+        const cy = sc.w === PANEL.w ? Y(sc.y + sc.size / 2) : Y(MAP.y + sc.y + sc.size / 2);
+        drawSignDisc(cv, cx, cy, sr, v.signLimit, t, G, v.signDashes);
     }
 }
 
@@ -244,28 +251,47 @@ function drawPosition(cv, G, t, v, act) {
     G.button(cv, t, bx, y0, 444, bh, 'Đối tượng: ' + (v.posMode === 'sign' ? 'Biển tốc độ' : 'Camera gương'), act.posModeToggle || nop, { key: 'pmMode', color: acc, primary: true });
 
     if (v.posMode === 'sign') {
+        const isOem = v.signPlace !== 'map';
+        const pics = signPics(isOem);
+        const clTg = isOem ? 'panel' : 'map';
         cv.text(v.signDragging ? 'Đang kéo biển trực tiếp trên đồng hồ · thả tay để lưu' : 'Kéo biển tốc độ bằng ngón tay hoặc chạm vào khung Đồng hồ / HUD bên dưới để đặt tâm biển.',
             52, G.TOP + 36, 17, v.signDragging ? acc : t.dim, { literal: true, font: 'label' });
-        ['map', 'hud'].forEach((tg) => {
-            const p = SIGN_PICS[tg], T = SIGN_TARGETS[tg], g = tg === 'map' ? v.signMap : v.signHud, on = v.signEditing === tg;
-            const w = T.w * p.k, h = T.h * p.k;
-            cv.text(tg === 'map' ? 'Vùng bản đồ đồng hồ' : 'Kính lái HUD', p.x, p.y - 12, 17, on ? acc : t.text, { literal: true, font: 'bold' });
+        [clTg, 'hud'].forEach((tg) => {
+            const p = pics[tg], g = tg === 'hud' ? v.signHud : (v.signCluster || v.signMap);
+            const T = tg === 'hud' && g && g.w > 0 && g.h > 0 ? { w: g.w, h: g.h } : SIGN_TARGETS[tg];
+            const k = tg === 'hud' ? p.k * (SIGN_TARGETS.hud.w / T.w) : p.k;
+            const on = tg === 'hud' ? v.signEditing === 'hud' : v.signEditing !== 'hud';
+            const w = T.w * k, h = T.h * k;
+            const title = tg === 'panel' ? 'Đồng hồ xe (vị trí gốc BMW)' : tg === 'map' ? 'Vùng bản đồ đồng hồ' : 'Kính lái HUD';
+            cv.text(title, p.x, p.y - 12, 17, on ? acc : t.text, { literal: true, font: 'bold' });
             cv.roundRect(p.x, p.y, w, h, 8, G.withAlpha('#ffffff', 0.05));
-            if (tg === 'map') {
-                cv.roundRect(p.x + 120 * p.k, p.y, (T.w - 240) * p.k, h, 8, G.withAlpha('#ffffff', 0.06));
+            if (tg === 'panel') {
+                const line = G.withAlpha('#ffffff', 0.22), rad = 300 * k;
+                cv.roundRect(p.x + MAP.x * k, p.y + MAP.y * k, MAP.w * k, MAP.h * k, 6, G.withAlpha('#ffffff', 0.04));
+                cv.arc(p.x + 430 * k, p.y + 380 * k, rad - 3, rad, 200, 395, line, { round: true });
+                cv.arc(p.x + (PANEL.w - 430) * k, p.y + 380 * k, rad - 3, rad, -35, 160, line, { round: true });
+                cv.roundRect(p.x + 120 * k, p.y + 628 * k, 580 * k, 2, 1, G.withAlpha('#ffffff', 0.2));
+                cv.arc(p.x + 556 * k, p.y + 582 * k, 40 * k - 1.5, 40 * k, 0, 360, G.withAlpha(acc, 0.35));
+            } else if (tg === 'map') {
+                cv.roundRect(p.x + 120 * k, p.y, (T.w - 240) * k, h, 8, G.withAlpha('#ffffff', 0.06));
             } else {
-                const seen = { x: 80, y: 90, w: 640, h: 300 };
-                cv.roundRect(p.x + seen.x * p.k, p.y + seen.y * p.k, seen.w * p.k, seen.h * p.k, 6, G.withAlpha('#ffffff', 0.08));
-                const box = v.hudBox;
-                if (box) cv.strokeRoundRect(p.x + box.x * p.k, p.y + box.y * p.k, box.w * p.k, box.h * p.k, 4, 1.5, G.withAlpha(acc, 0.5));
+                const seen = { x: 80 * T.w / 800, y: 90 * T.h / 480, w: 640 * T.w / 800, h: 300 * T.h / 480 };
+                cv.roundRect(p.x + seen.x * k, p.y + seen.y * k, seen.w * k, seen.h * k, 6, G.withAlpha('#ffffff', 0.08));
+                if (isOem) {
+                    const sx = T.w / 800, sy = T.h / 480;
+                    cv.text('88', p.x + 260 * sx * k, p.y + 372 * sy * k, 18, G.withAlpha('#ffffff', 0.45), { literal: true, align: 'center', font: 'bold' });
+                } else if (v.hudBox) {
+                    const box = v.hudBox;
+                    cv.strokeRoundRect(p.x + box.x * k, p.y + box.y * k, box.w * k, box.h * k, 4, 1.5, G.withAlpha(acc, 0.5));
+                }
             }
             cv.strokeRoundRect(p.x, p.y, w, h, 8, on ? 3 : 1.5, on ? acc : G.withAlpha('#ffffff', 0.25));
             if (g) {
-                drawSignDisc(cv, p.x + (g.x + g.size / 2) * p.k, p.y + (g.y + g.size / 2) * p.k, g.size * p.k / 2, v.signLimit || 60, t, G, false);
+                drawSignDisc(cv, p.x + (g.x + g.size / 2) * k, p.y + (g.y + g.size / 2) * k, Math.max(8, g.size * k / 2), v.signLimit || 60, t, G, false);
                 cv.text((g.placed ? 'Tự đặt' : 'Mặc định') + ' · ' + g.x + ', ' + g.y + ' · cỡ ' + g.size + ' px', p.x, p.y + h + 26, 15.5, t.dim, { literal: true, font: 'label' });
             }
         });
-        G.button(cv, t, bx, y0 + 62, 444, bh, 'Đang chỉnh: ' + (v.signEditing === 'map' ? 'Đồng hồ' : 'HUD'), act.signTargetToggle || nop, { key: 'psEd' });
+        G.button(cv, t, bx, y0 + 62, 444, bh, 'Đang chỉnh: ' + (v.signEditing === 'hud' ? 'HUD' : 'Đồng hồ'), act.signTargetToggle || nop, { key: 'psEd' });
         G.button(cv, t, bx + bw + gap, y0 + 126, bw, bh, 'Lên', act.signUp || nop, { key: 'psUp' });
         G.button(cv, t, bx, y0 + 186, bw, bh, 'Trái', act.signLeft || nop, { key: 'psL' });
         G.button(cv, t, bx + 2 * (bw + gap), y0 + 186, bw, bh, 'Phải', act.signRight || nop, { key: 'psR' });
@@ -368,4 +394,4 @@ function draw(cv, G, t, v, act) {
     return drawOverview(cv, G, t, v, act);
 }
 
-module.exports = { draw, hitCluster, hitSign, drawSignDisc, W, H, TABS, STEP, PICS, SIGN_PICS, SIGN_TARGETS, PANEL, MAP };
+module.exports = { draw, hitCluster, hitSign, drawSignDisc, W, H, TABS, STEP, PICS, SIGN_PICS, SIGN_PICS_OEM, signPics, SIGN_TARGETS, PANEL, MAP };
