@@ -27,8 +27,9 @@ const signsCam = require('./signs-cam');
 const wocMirror = require('./woc-mirror');
 const vmHud = require('./vm-hud');
 const dbusBluezHud = require('./dbus-bluez-hud');
+const oemBridge = require('./oem-bridge');
 
-const VERSION = '1.2.3';
+const VERSION = '1.3.0';
 const env = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : d);
 
 const CFG = {
@@ -912,10 +913,11 @@ function readControlState(app, now) {
     const allowBmwMap = srcMode === 'vietmap_only' ? false : (hasExplicitSource ? true : sv.bmwmap !== 'off');
     const allowVmHud = srcMode !== 'bmw_only';
 
+    const signPlaceVal = sv.place === 'map' ? 'map' : sv.place === 'oem_plus' ? 'oem_plus' : 'oem';
     const signDesired = {
         app: app ? app.id : null,
         on: sv.mode !== 'off',
-        place: sv.place === 'map' ? 'map' : 'oem',
+        place: signPlaceVal,
         show: ['both', 'cluster', 'hud'].indexOf(sv.show) >= 0 ? sv.show : 'both',
         side: sv.side === 'left' ? 'left' : 'right',
         hudSide: sv.hudSide === 'right' ? 'right' : 'left',
@@ -982,13 +984,14 @@ function ownSpeed(now) {
 
 function decideSigns(ctrl, nativeState, nativeFresh, now) {
     const d = Object.assign({}, ctrl.signDesired);
-    if (d.place !== 'map') d.place = 'oem';
-    const isOem = d.place !== 'map';
+    if (d.place !== 'map' && d.place !== 'oem_plus') d.place = 'oem';
+    const place = d.place;
+    const isOemNative = place === 'oem' || place === 'oem_plus';
     camState.minLimit = d.minLimit;
     if (ctrl.pvDrag) {
         if (ctrl.pvDrag.t === 'panel') d.panelPos = { x: ctrl.pvDrag.x, y: ctrl.pvDrag.y };
         else if (ctrl.pvDrag.t === 'map') d.mapPos = { x: ctrl.pvDrag.x, y: ctrl.pvDrag.y };
-        else if (ctrl.pvDrag.t === 'hud') d[isOem ? 'oemHudPos' : 'hudPos'] = { x: ctrl.pvDrag.x, y: ctrl.pvDrag.y };
+        else if (ctrl.pvDrag.t === 'hud') d[isOemNative ? 'oemHudPos' : 'hudPos'] = { x: ctrl.pvDrag.x, y: ctrl.pvDrag.y };
     }
     const woc = wocStatus(now);
     const frontCamShown = !!(nativeFresh && nativeState && Number(nativeState.shown) === 1 && nativeState.view === 'front' && (!nativeState.layer || nativeState.layer === 'shown'));
@@ -1016,32 +1019,66 @@ function decideSigns(ctrl, nativeState, nativeFresh, now) {
     const showOk = renderer.installed !== false && !!symbol;
     const spd = ownSpeed(now) !== null ? ownSpeed(now) : ctrl.appSpeed;
     const over = !!limit && !placing && d.warn !== null && spd !== null && spd > limit + d.warn;
-    const onPanel = !isOem && frontOn && frontTarget === 'panel';
-    const oemClusterAllow = !frontCamShown || d.frontcam;
+    const onPanel = !isOemNative && frontOn && frontTarget === 'panel';
     const guideHold = woc.known && woc.guideHold === 0 ? 0 : 1;
 
-    const map = Object.assign({ visible: !isOem && showOk && wantMap && clusterSurface && !onPanel, guide: guideHold }, g.map);
-    const panel = Object.assign({ visible: isOem ? (showOk && wantMap && oemClusterAllow) : (showOk && wantMap && onPanel), guide: 1 }, g.panel);
-    const hud = Object.assign({ visible: isOem ? (showOk && wantHud) : (showOk && wantHud && woc.hud), guide: guideHold }, g.hud);
+    /* Native OEM mode (`oem` / `oem_plus`) NEVER opens the fullscreen `panel` (`0x203`) layer for signs,
+       so right-dial TPMS stays intact, cluster lag is zero, and HUD (`0x323`) is unlocked.
+       Speed limits are injected directly over SOME/IP `0xb51d` and camera alerts via `0xfb35`. */
+    const map = Object.assign({
+        visible: isOemNative
+            ? (showOk && wantMap && frontOn && frontTarget !== 'panel')
+            : (showOk && wantMap && clusterSurface && !onPanel),
+        guide: guideHold,
+    }, g.map);
+    const panel = Object.assign({ visible: !isOemNative && showOk && wantMap && onPanel, guide: 1 }, g.panel);
+    const hud = Object.assign({ visible: !isOemNative && showOk && wantHud && woc.hud, guide: guideHold }, g.hud);
 
-    /* camera & road alerts (VietMap HUD cmd 0x01 refined by cmd 0x40): icon beside/above sign; on HUD with metres when > 0 */
+    /* camera & road alerts (VietMap HUD cmd 0x01 refined by cmd 0x40) */
     const freshNav = (vmhud.navAlert && now - vmhud.navAlert.at <= VMHUD_NAV_ALERT_STALE_MS && now >= vmhud.navAlert.at - 2000) ? vmhud.navAlert : null;
     const alert = d.on && vmhudFresh && vmhud.connected && !placing ? vmHud.mergeAlerts(vmhud.alert, freshNav) : null;
     const alertOk = renderer.installed !== false && !!alert;
     const alertKind = alert ? vmHud.alertKind(alert) : null;
-    const mapAlert = Object.assign({ visible: !isOem && alertOk && wantMap && clusterSurface && !onPanel, guide: guideHold, metres: null, kind: alertKind }, g.mapAlert);
-    const panelAlert = Object.assign({ visible: isOem ? (alertOk && wantMap && oemClusterAllow) : (alertOk && wantMap && onPanel), guide: 1, metres: null, kind: alertKind }, g.panelAlert);
-    const hudAlert = Object.assign({ visible: isOem ? (alertOk && wantHud) : (alertOk && wantHud && woc.hud), guide: guideHold, metres: alert && alert.dist ? alertMetres(alert.dist) : null, kind: alertKind }, g.hudAlert);
+    const mapAlert = Object.assign({
+        visible: place === 'oem'
+            ? (alertOk && wantMap && frontOn && frontTarget !== 'panel')
+            : (alertOk && wantMap && clusterSurface && !onPanel),
+        guide: guideHold,
+        metres: null,
+        kind: alertKind,
+    }, g.mapAlert);
+    const panelAlert = Object.assign({ visible: !isOemNative && alertOk && wantMap && onPanel, guide: 1, metres: null, kind: alertKind }, g.panelAlert);
+    const hudAlert = Object.assign({
+        visible: place === 'oem' ? false : (alertOk && wantHud && woc.hud),
+        guide: guideHold,
+        metres: alert && alert.dist ? alertMetres(alert.dist) : null,
+        kind: alertKind,
+    }, g.hudAlert);
+
+    const vmSliLimit = (isOemNative && d.on && !placing && source === 'vmhud' && vmhudLimit) ? vmhudLimit : null;
+    const oemInject = {
+        active: isOemNative && d.on,
+        sliLimit: vmSliLimit,
+        sliNext: vmSliLimit && vmhudFresh && vmhud.next ? vmhud.next : null,
+        sliNextDist: vmSliLimit && vmhudFresh && vmhud.nextDist ? vmhud.nextDist : null,
+        alert: (isOemNative && d.on && !placing && alert) ? {
+            kind: alertKind || 'camera',
+            label: vmHud.alertHint(alert) || 'Camera phía trước',
+            dist: alert.dist || null,
+            speed: alert.speed || null,
+        } : null,
+        speedKmh: spd,
+    };
 
     let why = '';
     if (!d.on) why = 'off in the app';
     else if (placing && !limit) why = '';
-    else if (placing) why = !renderer.installed ? 'cluster-render is not installed'
-        : (!isOem && !woc.known && !frontCamShown) ? 'Waze on cluster is not installed'
-            : (!isOem && !(wantMap && clusterSurface) && !(wantHud && woc.hud)) ? 'Waze on cluster shows no map there' : '';
-    else if (!renderer.installed) why = 'cluster-render is not installed';
-    else if (limit && !isOem && !woc.known && !frontCamShown) why = 'Waze on cluster is not installed';
-    else if (limit && !isOem && !(wantMap && clusterSurface) && !(wantHud && woc.hud)) why = 'Waze on cluster shows no map there';
+    else if (placing && !isOemNative) why = !renderer.installed ? 'cluster-render is not installed'
+        : (!woc.known && !frontCamShown) ? 'Waze on cluster is not installed'
+            : (!(wantMap && clusterSurface) && !(wantHud && woc.hud)) ? 'Waze on cluster shows no map there' : '';
+    else if (!isOemNative && !renderer.installed) why = 'cluster-render is not installed';
+    else if (!isOemNative && limit && !woc.known && !frontCamShown) why = 'Waze on cluster is not installed';
+    else if (!isOemNative && limit && !(wantMap && clusterSurface) && !(wantHud && woc.hud)) why = 'Waze on cluster shows no map there';
     else if (!limit && !vmhudAllowed) why = 'no sign on this road';
     else if (!limit && (!vmhud.at || !vmhud.connected)) why = d.bmwMap && camState.map.ready ? 'no sign on this road' : 'no hud yet';
     else if (!limit && !vmhudFresh) why = d.bmwMap && camState.map.ready ? 'no sign on this road' : 'the hud stopped sending';
@@ -1049,7 +1086,7 @@ function decideSigns(ctrl, nativeState, nativeFresh, now) {
 
     return {
         d, woc, frontCamShown, frontTarget, placing, speed: spd, over, source, limit, symbol, map, panel, hud, why,
-        alert, mapAlert, panelAlert, hudAlert,
+        alert, mapAlert, panelAlert, hudAlert, oemInject,
         hudW: g.hudW, hudH: g.hudH, hudSeen: g.hudSeen,
     };
 }
@@ -1092,6 +1129,7 @@ function run() {
         run: CFG.run, catalog: CFG.catalog, gen: CFG.gen, someip: CFG.someip, log,
         onNav: () => { try { coordinate(Date.now()); } catch (e) {} },
     }) : null;
+    const oem = someipHub ? oemBridge.createOemBridge({ someipHub, run: CFG.run, log }) : null;
 
     function sendSidecam(line) {
         if (!child) return false;
@@ -1241,9 +1279,14 @@ function run() {
         if (CFG.camera) manageProbe(s.d.probe, now);
         applyLayers({ symbol: s.symbol, map: s.map, panel: s.panel, hud: s.hud, warn: s.over, mapAlert: s.mapAlert, panelAlert: s.panelAlert, hudAlert: s.hudAlert });
 
+        const extNavActive = !!(navInfo && navInfo.last && navInfo.last.active);
+        if (oem) oem.update(Object.assign({}, s.oemInject, { extNavActive }), now);
+        const oemSt = oem ? oem.status() : null;
+
         const shown = [];
         if (s.map.visible || s.panel.visible) shown.push('map');
         if (s.hud.visible) shown.push('hud');
+        if (s.oemInject && s.oemInject.active && (s.oemInject.sliLimit || s.oemInject.alert)) shown.push('oem');
         lastSignSummary = { shown, why: s.why, limit: s.limit, symbol: shown.length ? s.symbol : null };
 
         const statusKey = JSON.stringify([
@@ -1252,16 +1295,17 @@ function run() {
             s.panelAlert.kind, s.panelAlert.visible, s.mapAlert.kind, s.mapAlert.visible, s.hudAlert.visible,
             vmhud.bleState, vmhud.bleDetail, vmhud.usbDev,
             vmc.on, vmc.running, vmc.error, navInfo.state, navInfo.last,
+            oemSt ? [oemSt.adasUp, oemSt.sliLimit, oemSt.pmgUp, oemSt.alertKind, oemSt.alertDist, oemSt.adasError, oemSt.pmgError] : null,
         ]);
         if (statusKey !== lastStatusKey || now - lastWriteAt >= 950) {
             lastStatusKey = statusKey;
             lastWriteAt = now;
-            writeUnifiedStatus(app, s, vmc, navInfo, nativeFresh ? native : null, now);
+            writeUnifiedStatus(app, s, vmc, navInfo, nativeFresh ? native : null, oemSt, now);
         }
         return s;
     }
 
-    function writeUnifiedStatus(app, s, vmc, navInfo, nativeObj, now) {
+    function writeUnifiedStatus(app, s, vmc, navInfo, nativeObj, oemSt, now) {
         const st = {
             at: new Date(now).toISOString(),
             version: VERSION,
@@ -1274,6 +1318,7 @@ function run() {
             snap: lastSnap,
             nav: navInfo,
             vmc,
+            oem: oemSt,
             settings: s.d,
             vmhud: {
                 transport: vmhud.transport,
@@ -1471,6 +1516,7 @@ function run() {
         manageProbe(false, Date.now());
         if (bluezHud) bluezHud.stop();
         if (serialBridge) serialBridge.stop();
+        if (oem) oem.stop();
         if (someipHub) someipHub.stop();
         mirror.shutdown(systemStopping());
         if (ctlServer) { try { ctlServer.close(); } catch (e) {} }

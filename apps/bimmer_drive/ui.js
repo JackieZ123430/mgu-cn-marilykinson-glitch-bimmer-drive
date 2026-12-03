@@ -251,10 +251,13 @@ function drawPosition(cv, G, t, v, act) {
     G.button(cv, t, bx, y0, 444, bh, 'Đối tượng: ' + (v.posMode === 'sign' ? 'Biển tốc độ' : 'Camera gương'), act.posModeToggle || nop, { key: 'pmMode', color: acc, primary: true });
 
     if (v.posMode === 'sign') {
-        const isOem = v.signPlace !== 'map';
-        const pics = signPics(isOem);
-        const clTg = isOem ? 'panel' : 'map';
-        cv.text(v.signDragging ? 'Đang kéo biển trực tiếp trên đồng hồ · thả tay để lưu' : 'Kéo biển tốc độ bằng ngón tay hoặc chạm vào khung Đồng hồ / HUD bên dưới để đặt tâm biển.',
+        const place = v.signPlace || 'oem';
+        const isPureOem = place === 'oem';
+        const pics = signPics(isPureOem);
+        const clTg = isPureOem ? 'panel' : 'map';
+        cv.text(isPureOem
+            ? 'Chế độ Nguyên bản BMW tự đặt biển tốc độ & camera đúng vị trí gốc của xe (giữ nguyên TPMS, mở khóa HUD).'
+            : v.signDragging ? 'Đang kéo biển trực tiếp trên đồng hồ · thả tay để lưu' : 'Kéo icon VietMap / biển tốc độ bằng ngón tay hoặc chạm vào khung Đồng hồ / HUD bên dưới để đặt tâm.',
             52, G.TOP + 36, 17, v.signDragging ? acc : t.dim, { literal: true, font: 'label' });
         [clTg, 'hud'].forEach((tg) => {
             const p = pics[tg], g = tg === 'hud' ? v.signHud : (v.signCluster || v.signMap);
@@ -277,7 +280,7 @@ function drawPosition(cv, G, t, v, act) {
             } else {
                 const seen = { x: 80 * T.w / 800, y: 90 * T.h / 480, w: 640 * T.w / 800, h: 300 * T.h / 480 };
                 cv.roundRect(p.x + seen.x * k, p.y + seen.y * k, seen.w * k, seen.h * k, 6, G.withAlpha('#ffffff', 0.08));
-                if (isOem) {
+                if (isPureOem) {
                     const sx = T.w / 800, sy = T.h / 480;
                     cv.text('88', p.x + 260 * sx * k, p.y + 372 * sy * k, 18, G.withAlpha('#ffffff', 0.45), { literal: true, align: 'center', font: 'bold' });
                 } else if (v.hudBox) {
@@ -291,13 +294,18 @@ function drawPosition(cv, G, t, v, act) {
                 cv.text((g.placed ? 'Tự đặt' : 'Mặc định') + ' · ' + g.x + ', ' + g.y + ' · cỡ ' + g.size + ' px', p.x, p.y + h + 26, 15.5, t.dim, { literal: true, font: 'label' });
             }
         });
-        G.button(cv, t, bx, y0 + 62, 444, bh, 'Đang chỉnh: ' + (v.signEditing === 'hud' ? 'HUD' : 'Đồng hồ'), act.signTargetToggle || nop, { key: 'psEd' });
-        G.button(cv, t, bx + bw + gap, y0 + 126, bw, bh, 'Lên', act.signUp || nop, { key: 'psUp' });
-        G.button(cv, t, bx, y0 + 186, bw, bh, 'Trái', act.signLeft || nop, { key: 'psL' });
-        G.button(cv, t, bx + 2 * (bw + gap), y0 + 186, bw, bh, 'Phải', act.signRight || nop, { key: 'psR' });
-        G.button(cv, t, bx + bw + gap, y0 + 246, bw, bh, 'Xuống', act.signDown || nop, { key: 'psDn' });
-        G.button(cv, t, bx, y0 + 314, 215, bh, 'Cỡ biển: ' + (v.signSizeLabel || ''), act.signSizeCycle || nop, { key: 'psSz' });
-        G.button(cv, t, bx + 229, y0 + 314, 215, bh, 'Về mặc định', act.signPosReset || nop, { key: 'psRs' });
+        if (isPureOem) {
+            cv.text('Vị trí gốc BMW: cố định trên Đồng hồ & HUD · không dùng lớp đè panel (tránh che TPMS / khóa HUD).', 52, G.TOP + 402, 16, acc, { literal: true, font: 'label' });
+            cv.text('Muốn chỉnh vị trí icon màu VietMap riêng: vào Cài đặt → Vị trí biển báo → chọn "Nguyên bản BMW + Icon màu".', 52, G.TOP + 428, 15.5, t.dim, { literal: true, font: 'label' });
+        } else {
+            G.button(cv, t, bx, y0 + 62, 444, bh, 'Đang chỉnh: ' + (v.signEditing === 'hud' ? 'HUD' : 'Đồng hồ'), act.signTargetToggle || nop, { key: 'psEd' });
+            G.button(cv, t, bx + bw + gap, y0 + 126, bw, bh, 'Lên', act.signUp || nop, { key: 'psUp' });
+            G.button(cv, t, bx, y0 + 186, bw, bh, 'Trái', act.signLeft || nop, { key: 'psL' });
+            G.button(cv, t, bx + 2 * (bw + gap), y0 + 186, bw, bh, 'Phải', act.signRight || nop, { key: 'psR' });
+            G.button(cv, t, bx + bw + gap, y0 + 246, bw, bh, 'Xuống', act.signDown || nop, { key: 'psDn' });
+            G.button(cv, t, bx, y0 + 314, 215, bh, 'Cỡ biển: ' + (v.signSizeLabel || ''), act.signSizeCycle || nop, { key: 'psSz' });
+            G.button(cv, t, bx + 229, y0 + 314, 215, bh, 'Về mặc định', act.signPosReset || nop, { key: 'psRs' });
+        }
         if (v.signPosNote) cv.text(v.signPosNote, 52, G.TOP + 424, 16, go, { literal: true, font: 'label' });
         return cv;
     }

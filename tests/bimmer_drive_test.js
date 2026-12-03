@@ -25,6 +25,7 @@ const SC = require('../tools/bimmer-drive/signs-cam');
 const WOC = require('../tools/bimmer-drive/woc-mirror');
 const VH = require('../tools/bimmer-drive/vm-hud');
 const DBH = require('../tools/bimmer-drive/dbus-bluez-hud');
+const OB = require('../tools/bimmer-drive/oem-bridge');
 const { Recorder } = require('../kit/runtime/record');
 const { listSheet } = require('../kit/runtime/sheet');
 const G = require('../kit/runtime/gauges');
@@ -304,15 +305,15 @@ function ok(cond, msg) {
     ok(repNull.hud === null && repNull.vmhudLimit === null && repNull.lines[0].text.indexOf('chưa chạy') >= 0,
         'signReport handles null status cleanly with hud=null');
 
-    // Camera ahead from the USB bridge: OEM places alert right of panel sign & directly ABOVE lower-left HUD sign
-    Object.assign(BD.vmhud, { transport: 'usb', connected: true, model: 'H1N', at: now, limit: 50, alert: { type: 1, dist: 347, speed: 60 } });
+    // Camera ahead from the USB bridge: native OEM mode suppresses panel/hud layers and emits oemInject payloads instead
+    Object.assign(BD.vmhud, { transport: 'usb', connected: true, model: 'H1N', at: now, limit: 50, next: 60, nextDist: 420, alert: { type: 1, dist: 347, speed: 60 } });
     const dAl = BD.decideSigns(mkCtrl('vietmap', 'oem'), null, false, now);
     ok(dAl.alert
-        && dAl.panel.x === 516 && dAl.panel.y === 542 && dAl.panel.size === 80
-        && dAl.panelAlert.x === 606 && dAl.panelAlert.y === 542 && dAl.panelAlert.metres === null
-        && dAl.hud.x === 110 && dAl.hud.y === 324 && dAl.hud.size === 64
-        && dAl.hudAlert.metres === 350 && dAl.hudAlert.x === 110 && dAl.hudAlert.y === 252,
-        'decideSigns places OEM panel/hud signs and puts OEM HUD alert above sign');
+        && dAl.panel.visible === false && dAl.panelAlert.visible === false
+        && dAl.hud.visible === false && dAl.hudAlert.visible === false
+        && dAl.oemInject && dAl.oemInject.active === true && dAl.oemInject.sliLimit === 50 && dAl.oemInject.sliNext === 60
+        && dAl.oemInject.alert && dAl.oemInject.alert.dist === 347 && dAl.oemInject.alert.speed === 60,
+        'decideSigns native OEM mode suppresses panel/hud overlays and populates oemInject (0xb51d + 0xfb35)');
     // Classic map-mode places map/mapAlert and gates visibility on woc.map / woc.hud
     const dAlMap = BD.decideSigns(mkCtrl('vietmap', 'map'), null, false, now);
     ok(dAlMap.map.visible === false && dAlMap.hud.visible === false
@@ -320,12 +321,12 @@ function ok(cond, msg) {
         && Math.abs(dAlMap.hudAlert.x - dAlMap.hud.x) >= dAlMap.hud.size
         && dAlMap.mapAlert.y === dAlMap.map.y,
         'decideSigns classic map mode keeps horizontal alert beside sign and respects woc gating');
-    // F-series 480x240 HUD proportional scaling
+    // Geometry still scales OEM HUD placement proportionally for F-series 480x240 HUD (used in schematic/map fallback)
     const gF40 = BD.geometry({ place: 'oem', size: 'medium', side: 'right', hudSide: 'left' }, null, { hud: { w: 480, h: 240 } });
     ok(gF40.hudW === 480 && gF40.hudH === 240 && gF40.hud.x >= gF40.hudSeen.x && gF40.hud.y + gF40.hud.size <= gF40.hudSeen.y + gF40.hudSeen.h,
         'geometry scales OEM HUD placement proportionally for F-series 480x240 HUD');
     BD.vmhud.alert = null;
-    ok(BD.decideSigns(mkCtrl('vietmap', 'oem'), null, false, now).hudAlert.visible === false, 'no camera ahead: no alert layer');
+    ok(BD.decideSigns(mkCtrl('vietmap', 'oem'), null, false, now).oemInject.alert === null, 'no camera ahead: no oemInject alert');
     BD._reset();
 }
 
@@ -626,7 +627,7 @@ setInterval(() => {
     await sleep(400);
 
     const st0 = JSON.parse(fs.readFileSync(path.join(runDir, 'status.json'), 'utf8'));
-    ok(st0.version === '1.2.3' && st0.shown.indexOf('map') >= 0 && st0.cluster_target === 'panel' && st0.geometry.place === 'oem', 'v1.2.3 coordinator renders OEM panel layer without waiting for waze-on-cluster');
+    ok(st0.version === '1.3.0' && st0.shown.indexOf('oem') >= 0 && st0.cluster_target === null && st0.geometry.place === 'oem', 'v1.3.0 coordinator uses native OEM injection without opening panel/hud overlays');
     ok(st0.phone === undefined && st0.pairing === undefined && st0.port === undefined && st0.firewall === undefined && st0.screen === undefined,
         'status.json omits obsolete phone, pairing, port, firewall, and screen fields');
     ok(selectedAdapter === '/org/bluez/hci1' && seenAliasWrites.length === 0, 'dbus-bluez-hud prefers secondary hci1 over hci0 and never renames Adapter1.Alias');
@@ -634,7 +635,7 @@ setInterval(() => {
     ok(fullHudReply.toString('utf8').indexOf('MODEL:H1N,HW:1.0,FW:1.0,PROTOCOL:2.2.2') >= 0, 'dbus-bluez-hud emits chunked PropertiesChanged HUDInfo reply over D-Bus');
     ok(st0.vmhud && st0.vmhud.connected === true && st0.vmhud.bleState === 'advertising' && st0.vmhud.bleDetail === 'hci1 ok' && st0.vmhud.limit === 80 && st0.limit === 80 && st0.source === 'vmhud',
         'Live BlueZ GATT VietMap HUD connection updates cluster sign to 80 km/h with source=vmhud');
-    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.2.3', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
+    ok(fs.lstatSync(compatDir).isSymbolicLink() && JSON.parse(fs.readFileSync(path.join(compatDir, 'status.json'), 'utf8')).version === '1.3.0', 'leftover /run/vietmap-signs directory replaced cleanly with symlink');
 
     // Test ESP32 USB Serial Bridge: must IGNORE BMW internal ttyACM0 (no allowlisted idVendor) and ACCEPT ESP32 VID 303a
     const mockSysTty = path.join(tmp, 'sys-tty');
@@ -844,11 +845,12 @@ setInterval(() => {
     // Verify component.json files exist on disk and obsolete OCR files are removed
     const comp = JSON.parse(fs.readFileSync(path.join(__dirname, '../tools/bimmer-drive/component.json'), 'utf8'));
     const compFiles = comp.files.map((f) => f.path);
-    ok(comp.version === '1.2.3'
+    ok(comp.version === '1.3.0'
         && compFiles.indexOf('alert-icons.json') >= 0
+        && compFiles.indexOf('oem-bridge.js') >= 0
         && compFiles.every((f) => fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f)))
         && ['signread.js', 'jpeg.js', 'digit-templates.json'].every((f) => compFiles.indexOf(f) < 0 && !fs.existsSync(path.join(__dirname, '../tools/bimmer-drive', f))),
-        'component.json v1.2.3 lists alert-icons.json and only existing files, omitting removed OCR files');
+        'component.json v1.3.0 lists oem-bridge.js + alert-icons.json and only existing files');
 
     const sockPath = path.join(runDir, 'app', 'ctl.sock');
     ok(fs.existsSync(sockPath), 'Unix control socket ctl.sock created');
@@ -866,15 +868,15 @@ setInterval(() => {
     });
     await sleep(300);
     const st1 = JSON.parse(fs.readFileSync(path.join(runDir, 'status.json'), 'utf8'));
-    ok(st1.limit === 80 && st1.settings.source === 'vietmap' && st1.cluster_target === 'panel' && st1.xinhan.front === true
-        && st1.geometry && st1.geometry.place === 'oem' && st1.geometry.panel.x === 516 && st1.geometry.panel.y === 542
-        && st1.geometry.hud.x === 110 && st1.geometry.hud.y === 324,
-        'OEM mode renders speed sign on panel (516,542) and HUD (110,324) cleanly in <1ms');
+    ok(st1.limit === 80 && st1.settings.source === 'vietmap' && st1.xinhan.front === true
+        && st1.geometry && st1.geometry.place === 'oem'
+        && st1.shown.indexOf('oem') >= 0 && st1.shown.indexOf('map') < 0 && st1.shown.indexOf('hud') < 0,
+        'Native OEM mode avoids panel/hud cluster-render overlays and marks shown=oem in <1ms');
     const crInst = require(fakeCrPath).instances[0];
-    const panelSignLayer = crInst && crInst.ops.find((o) => o.op === 'image' && o.opts.target === 'panel' && o.opts.x === 516 && o.opts.y === 542);
-    const hudSignLayer = crInst && crInst.ops.find((o) => o.op === 'image' && o.opts.target === 'hud' && o.opts.x === 110 && o.opts.y === 324);
-    ok(!!panelSignLayer && panelSignLayer.opts.guide_hold === undefined && !!hudSignLayer,
-        'cluster-render receives OEM panel (without guide_hold) and HUD image layers');
+    const panelSignLayer = crInst && crInst.ops.find((o) => o.op === 'image' && o.opts.target === 'panel');
+    const hudSignLayer = crInst && crInst.ops.find((o) => o.op === 'image' && o.opts.target === 'hud');
+    ok(!panelSignLayer && !hudSignLayer,
+        'Native OEM mode sends zero panel/hud sign layers to cluster-render (preserves TPMS & HUD)');
 
     fs.writeFileSync(path.join(anhRoot, 'data', 'wake.json'), JSON.stringify({ at: Date.now() }));
     for (let i = 0; i < 30 && !fs.existsSync(wakeFlag); i++) await sleep(50);
@@ -924,31 +926,122 @@ setInterval(() => {
         BD.vmhud.alert = { type: 1, dist: 200, speed: 60 };
         BD.vmhud.navAlert = null;
         const dOemLive = BD.decideSigns(ctrlOnly, null, false, tNow);
-        ok(dOemLive.panel.visible === true && dOemLive.map.visible === false && dOemLive.hud.visible === true
-            && dOemLive.panelAlert.visible === true && dOemLive.hudAlert.visible === true
-            && dOemLive.hudAlert.x === 110 && dOemLive.hudAlert.y === 252 && dOemLive.panelAlert.x === 606,
-            'OEM mode with renderer installed shows panel/hud signs & alerts without requiring WOC');
-        const ctrlNoFront = Object.assign({}, ctrlOnly, { signDesired: Object.assign({}, ctrlOnly.signDesired, { frontcam: false }) });
-        const dFrontOff = BD.decideSigns(ctrlNoFront, { shown: 1, view: 'front', layer: 'shown', target: 'panel' }, true, tNow);
-        const dFrontOn = BD.decideSigns(ctrlOnly, { shown: 1, view: 'front', layer: 'shown', target: 'panel' }, true, tNow);
-        ok(dFrontOff.panel.visible === false && dFrontOff.panelAlert.visible === false && dFrontOn.panel.visible === true && dFrontOn.panelAlert.visible === true,
-            'OEM mode respects signFrontcam=off when front camera is shown on cluster');
-        // Non-camera navAlert (e.g. residential area) & toll alerts in OEM decideSigns (panelAlert + hudAlert)
+        ok(dOemLive.panel.visible === false && dOemLive.map.visible === false && dOemLive.hud.visible === false
+            && dOemLive.panelAlert.visible === false && dOemLive.hudAlert.visible === false
+            && dOemLive.oemInject.active === true && dOemLive.oemInject.sliLimit === 60
+            && dOemLive.oemInject.alert && dOemLive.oemInject.alert.kind === 'speed' && dOemLive.oemInject.alert.dist === 200,
+            'Native OEM mode injects SLI + alert via SOME/IP without opening panel or hud overlays');
+        // oem_plus shows full-color alerts on WOC map/hud when WOC is active, while NEVER touching panel
+        try { fs.mkdirSync(wocRun); } catch (e) {}
+        fs.writeFileSync(path.join(wocRun, 'status.json'), JSON.stringify({ state: 'showing', cluster: 1, hud: 1, hud_state: 'showing', hud_width_pct: 60 }));
+        const ctrlOemPlus = Object.assign({}, ctrlOnly, { signDesired: Object.assign({}, ctrlOnly.signDesired, { place: 'oem_plus' }) });
+        const dFrontOemPlus = BD.decideSigns(ctrlOemPlus, { shown: 1, view: 'front', layer: 'shown', target: 'panel' }, true, tNow);
+        const ctrlFrontOffPlus = Object.assign({}, ctrlOemPlus, { signDesired: Object.assign({}, ctrlOemPlus.signDesired, { frontcam: false }) });
+        const dFrontOff = BD.decideSigns(ctrlFrontOffPlus, { shown: 1, view: 'front', layer: 'shown', target: 'map' }, true, tNow);
+        const dFrontOn = BD.decideSigns(ctrlOemPlus, { shown: 1, view: 'front', layer: 'shown', target: 'map' }, true, tNow);
+        ok(dFrontOemPlus.panel.visible === false && dFrontOn.panel.visible === false
+            && dFrontOn.map.visible === true && dFrontOn.mapAlert.visible === true
+            && dFrontOff.map.visible === false && dFrontOff.mapAlert.visible === true && dFrontOff.hudAlert.visible === true,
+            'oem_plus keeps panel off and shows map/hud alerts on WOC + front cam map');
+        // Non-camera navAlert (e.g. residential area) & toll alerts in oem_plus + oemInject
         BD.vmhud.alert = null;
         BD.vmhud.navAlert = { kind: 'res_in', ignored: false, dist: 240, text: 'Sắp Vào K. Dân cư', at: tNow };
-        const dRes = BD.decideSigns(ctrlOnly, null, false, tNow);
-        ok(dRes.hudAlert.kind === 'res_in' && dRes.hudAlert.metres === 240 && dRes.panelAlert.kind === 'res_in' && dRes.panelAlert.visible === true,
-            'decideSigns renders standalone cmd 0x40 residential alert on OEM panel & HUD');
+        const dRes = BD.decideSigns(ctrlOemPlus, null, false, tNow);
+        ok(dRes.hudAlert.kind === 'res_in' && dRes.hudAlert.metres === 240 && dRes.mapAlert.kind === 'res_in' && dRes.mapAlert.visible === true
+            && dRes.panelAlert.visible === false && dRes.oemInject.alert.kind === 'res_in',
+            'decideSigns renders standalone cmd 0x40 residential alert on oem_plus map/HUD and oemInject');
         BD.vmhud.alert = null;
         BD.vmhud.navAlert = { kind: 'toll_etc', ignored: false, dist: 310, text: 'Trạm thu phí ETC', at: tNow };
-        const dToll = BD.decideSigns(ctrlOnly, null, false, tNow);
-        ok(dToll.hudAlert.kind === 'toll_etc' && dToll.hudAlert.metres === 310 && dToll.panelAlert.kind === 'toll_etc' && dToll.panelAlert.visible === true,
-            'decideSigns renders ETC toll alert cleanly across OEM panel and HUD');
+        const dToll = BD.decideSigns(ctrlOemPlus, null, false, tNow);
+        ok(dToll.hudAlert.kind === 'toll_etc' && dToll.hudAlert.metres === 310 && dToll.mapAlert.kind === 'toll_etc' && dToll.mapAlert.visible === true,
+            'decideSigns renders ETC toll alert cleanly in oem_plus without touching panel');
         BD.vmhud.navAlert = { kind: 'toll_etc', ignored: false, dist: 310, text: 'Trạm thu phí ETC', at: tNow - 10000 };
-        const dExpired = BD.decideSigns(ctrlOnly, null, false, tNow);
+        const dExpired = BD.decideSigns(ctrlOemPlus, null, false, tNow);
         ok(dExpired.alert === null && dExpired.panelAlert.visible === false && dExpired.mapAlert.visible === false && dExpired.hudAlert.visible === false,
             'decideSigns expires stale navAlert after VMHUD_NAV_ALERT_STALE_MS');
         BD._reset();
+    }
+
+    // ---- 3d. OEM Native Injection (`oem-bridge.js`: 0xb51d SLI + 0xfb35 Camera Alerts) ----
+    {
+        ok(OB.encodeLimitEnum(60) === '_60' && OB.encodeLimitEnum(0) === 'DATEN_NICHT_VERFUEGBAR'
+            && OB.encodeProfileEnum(82) === '_80' && OB.encodeProfileEnum(null) === 'SIGNAL_NICHT_VERFUEGBAR',
+            'encodeLimitEnum / encodeProfileEnum encode km/h multiples of 5 and unavailable sentinels');
+        const adasP = OB.buildAdasPayloads(60, 80, 420, 1);
+        ok(adasP.currentSegmentNavGraph2.limitSpeedNavGraph2 === '_60'
+            && adasP.speedLimitProfileNavGraph2.limitSpeed1NavGraph2 === '_60'
+            && adasP.speedLimitProfileNavGraph2.limitSpeed2NavGraph2 === '_80'
+            && adasP.navGraph.limitSpeedNavGraph === '_60',
+            'buildAdasPayloads builds valid structs for all 3 0xb51d ADAS fields');
+        const eorP = OB.buildSpeedCameraEor(99001, { label: 'Camera phạt nguội', dist: 250, speed: 60 }, 50);
+        ok(eorP.eors[0].speedCamera.uid === '99001'
+            && eorP.eors[0].speedCamera.distanceToDestination === 250
+            && eorP.eors[0].speedCamera.description.elements[0].text === 'Camera phạt nguội 60 km/h'
+            && eorP.eors[0].speedCamera.speedLimitAssistInfo.nil === 'NO_VALUE',
+            'buildSpeedCameraEor produces verified ProjectedModeGuiding speedCamera payload');
+
+        const setCalls = [];
+        const pmgCalls = [];
+        let availCb = null;
+        const fakeHub = {
+            nativeTick: (fn) => Promise.resolve().then(fn),
+            generateTarget: (k, entry) => Promise.resolve({ name: entry.iface, instances: k === 'oem_pmg' ? { Main_Instance: 128 } : { 1: 1 } }),
+            getBinding: () => ({
+                buildProxy: (cfg) => Promise.resolve({
+                    init: () => Promise.resolve(),
+                    isAvailable: () => true,
+                    subscribeToAvailability: (cb) => { if (cfg.name.indexOf('ADAS') >= 0) availCb = cb; },
+                    subscribe: () => Promise.resolve(),
+                    getValue: () => Promise.resolve({ guidanceState: 'INACTIVE' }),
+                    setValue: (field, val) => { setCalls.push({ field, val }); return Promise.resolve(); },
+                    callMethod: (m, args) => { pmgCalls.push({ m, args }); return Promise.resolve(); },
+                }),
+            }),
+        };
+        const sliPath = path.join(runDir, 'sli-test');
+        const bridge = OB.createOemBridge({ someipHub: fakeHub, run: runDir, sliFile: sliPath, log: () => {} });
+
+        // First tick lazily initializes proxies
+        const tB = Date.now();
+        bridge.update({ active: true, sliLimit: 60, sliNext: 80, sliNextDist: 400, alert: { kind: 'penalty', label: 'Camera phạt nguội', dist: 250, speed: 60 }, speedKmh: 50, extNavActive: false }, tB);
+        await sleep(30);
+        ok(fs.readFileSync(sliPath, 'utf8') === 'cur=60 next=80 dist=400\n', 'oem-bridge writes fresh /run/bimmer-drive/sli file');
+
+        // Second tick after proxies become ready injects 0xb51d SLI and 0xfb35 speedCamera
+        bridge.update({ active: true, sliLimit: 60, sliNext: 80, sliNextDist: 400, alert: { kind: 'penalty', label: 'Camera phạt nguội', dist: 250, speed: 60 }, speedKmh: 50, extNavActive: false }, tB + 100);
+        await sleep(30);
+        ok(setCalls.length === 3 && setCalls[0].val.limitSpeedNavGraph2 === '_60', 'oem-bridge pushes 0xb51d speed limit across all 3 ADAS fields');
+        ok(pmgCalls.some((c) => c.m === 'setGuidanceState' && c.args.guidanceState === 'ACTIVE' && c.args.guidingProvider === 'OTHER')
+            && pmgCalls.some((c) => c.m === 'addEventsOnRoute' && c.args.eors[0].speedCamera.distanceToDestination === 250),
+            'oem-bridge activates ProjectedModeGuiding and adds speedCamera EOR when no external nav is guiding');
+
+        // Distance update >= 20m after ALERT_REFRESH_MS calls updateEventsOnRoute
+        bridge.update({ active: true, sliLimit: 60, sliNext: 80, sliNextDist: 400, alert: { kind: 'penalty', label: 'Camera phạt nguội', dist: 180, speed: 60 }, speedKmh: 50, extNavActive: false }, tB + 1200);
+        await sleep(30);
+        ok(pmgCalls.some((c) => c.m === 'updateEventsOnRoute' && c.args.eors[0].speedCamera.distanceToDestination === 180),
+            'oem-bridge updates speedCamera EOR distance when approaching camera');
+
+        // Passing camera calls passEventOnRoute + deactivates own guidance; clearing SLI sends sentinel & removes sli file
+        bridge.update({ active: true, sliLimit: null, sliNext: null, sliNextDist: 0, alert: null, speedKmh: 50, extNavActive: false }, tB + 2200);
+        await sleep(30);
+        ok(!fs.existsSync(sliPath)
+            && setCalls.some((c) => c.field === 'currentSegmentNavGraph2' && c.val.limitSpeedNavGraph2 === 'DATEN_NICHT_VERFUEGBAR')
+            && pmgCalls.some((c) => c.m === 'passEventOnRoute')
+            && pmgCalls.some((c) => c.m === 'setGuidanceState' && c.args.guidanceState === 'INACTIVE'),
+            'oem-bridge cleans up sli file, resets 0xb51d to unavailable, passes EOR, and deactivates own guidance');
+
+        // With Google Maps / CarPlay external guidance active (`extNavActive=true`), NEVER call setGuidanceState!
+        const beforeCount = pmgCalls.length;
+        bridge.update({ active: true, sliLimit: 50, alert: { kind: 'traffic', label: 'Camera giám sát', dist: 300, speed: null }, speedKmh: 40, extNavActive: true }, tB + 3200);
+        await sleep(30);
+        bridge.update({ active: true, sliLimit: 50, alert: null, speedKmh: 40, extNavActive: true }, tB + 4200);
+        await sleep(30);
+        const extSlice = pmgCalls.slice(beforeCount);
+        ok(extSlice.some((c) => c.m === 'addEventsOnRoute') && extSlice.some((c) => c.m === 'passEventOnRoute')
+            && !extSlice.some((c) => c.m === 'setGuidanceState'),
+            'oem-bridge injects and clears camera EOR without touching setGuidanceState when external nav is guiding');
+        if (availCb) availCb(false);
+        bridge.stop();
     }
 
     svc.stop();

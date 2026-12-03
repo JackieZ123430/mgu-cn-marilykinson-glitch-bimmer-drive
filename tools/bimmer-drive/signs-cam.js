@@ -646,6 +646,9 @@ function start(st, o) {
             age: nav.last ? (now || Date.now()) - nav.last.at : -1,
         }),
         stop,
+        nativeTick,
+        getBinding,
+        generateTarget: (key, customEntry) => generateTarget(o, key, customEntry),
     };
 }
 

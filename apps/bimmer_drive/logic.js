@@ -549,11 +549,30 @@ function signReport(st, s) {
         lines.push({ text: 'Cảnh báo VietMap: ' + parts.join(' · '), kind: 'go' });
     }
     const shown = st.shown || [];
+    const oem = st.oem || null;
+    const place = (s && s.signPlace) || (st.settings && st.settings.place) || 'oem';
+    const isOemNative = place !== 'map';
+    if (isOemNative) {
+        if (oem) {
+            const adasTxt = oem.adasUp
+                ? (oem.sliLimit ? 'đang bơm ' + oem.sliLimit + ' km/h' : 'SLI sẵn sàng')
+                : (oem.adasError ? oem.adasError : 'chờ SignalGateway');
+            const pmgTxt = oem.pmgUp
+                ? (oem.alertKind ? (' · cam ' + (oem.alertDist ? oem.alertDist + ' m' : 'đang báo')) : ' · Cam sẵn sàng')
+                : (oem.pmgError ? (' · ' + oem.pmgError) : '');
+            lines.push({ text: 'Bơm OEM BMW: ' + adasTxt + pmgTxt, kind: (oem.adasError || oem.pmgError) ? 'warn' : (oem.sliLimit || oem.alertKind) ? 'go' : 'dim' });
+        } else {
+            lines.push({ text: 'Bơm OEM BMW: bật mặc định (Đồng hồ + HUD gốc)', kind: 'dim' });
+        }
+    }
     const xcFront = !!(st.xinhan && st.xinhan.front);
-    const mapLabel = 'đồng hồ' + (xcFront ? ' (trên cam trước)' : st.cluster_target === 'panel' ? ' (vị trí gốc BMW)' : '');
+    const showParts = [];
+    if (isOemNative) showParts.push('đồng hồ + HUD nguyên bản BMW');
+    if (shown.indexOf('map') >= 0) showParts.push('đồng hồ' + (xcFront ? ' (trên cam trước)' : st.cluster_target === 'panel' ? ' (vị trí gốc BMW)' : ''));
+    if (shown.indexOf('hud') >= 0) showParts.push('HUD');
     lines.push({
-        text: 'Hiển thị: ' + (shown.length ? shown.map((x) => (x === 'map' ? mapLabel : 'HUD')).join(' + ') : 'chưa hiện trên đồng hồ/HUD'),
-        kind: shown.length ? 'go' : 'dim',
+        text: 'Hiển thị: ' + (showParts.length ? showParts.join(' + ') : 'chưa hiện trên đồng hồ/HUD'),
+        kind: (showParts.length && (!isOemNative || shown.length)) ? 'go' : 'dim',
     });
 
     const vmc = st.vmc || {};
@@ -563,8 +582,10 @@ function signReport(st, s) {
     });
 
     let note = '', noteKind = 'dim';
-    if (st.renderer && st.renderer.error && st.renderer.installed !== false) { note = st.renderer.error; noteKind = 'warn'; }
-    else if (shown.length) { note = 'Đang hiện trên ' + shown.map((x) => (x === 'map' ? 'đồng hồ' : 'HUD')).join(' và '); noteKind = 'go'; }
+    if (!isOemNative && st.renderer && st.renderer.error && st.renderer.installed !== false) { note = st.renderer.error; noteKind = 'warn'; }
+    else if (isOemNative && oem && (oem.adasError || oem.pmgError)) { note = oem.adasError || oem.pmgError; noteKind = 'warn'; }
+    else if (isOemNative && shown.indexOf('oem') >= 0) { note = 'Đang bơm trực tiếp lên đồng hồ & HUD nguyên bản BMW'; noteKind = 'go'; }
+    else if (shown.length) { note = 'Đang hiện trên ' + shown.filter((x) => x !== 'oem').map((x) => (x === 'map' ? 'đồng hồ' : 'HUD')).join(' và '); noteKind = 'go'; }
     else note = SIGN_WHY_VI[st.why] || st.why || '';
 
     const hud = {

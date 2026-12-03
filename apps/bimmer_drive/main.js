@@ -244,7 +244,7 @@ mgu.run({
         /* ---- Decision & Control Loop ---- */
         let test = null, testUntil = 0;
         let page = 0, posMode = 'cam', edit = 'left', signEditing = 'panel', calCam = 'left';
-        const clusterSignTarget = (s) => (s && s.signPlace === 'map' ? 'map' : 'panel');
+        const clusterSignTarget = (s) => (s && (s.signPlace === 'map' || s.signPlace === 'oem_plus') ? 'map' : 'panel');
         let lastControlBody = '', lastWriteAt = 0, seq = 0;
         let lastPlan = { view: 'none', why: 'Đang khởi động', want: null }, lastSide = null;
         let camTickAt = 0, lastWant, lastBusy, auxRefusedAt = -1e9, auxReason = '';
@@ -621,8 +621,10 @@ mgu.run({
         ctx.onTap((x, y) => {
             if (page !== 2) return;
             if (posMode === 'sign') {
-                const s = cfg(), isOem = s.signPlace !== 'map', st = readStatus(Date.now());
-                const hs = UI.hitSign(x, y, isOem, hudTargetOf(st));
+                const s = cfg();
+                if (s.signPlace === 'oem') return;
+                const isOem = s.signPlace !== 'map', st = readStatus(Date.now());
+                const hs = UI.hitSign(x, y, s.signPlace === 'oem', hudTargetOf(st));
                 if (!hs) return;
                 signEditing = hs.target;
                 const g = L.signGeometry(st, s, hs.target);
@@ -643,8 +645,10 @@ mgu.run({
             if (phase === 'start') {
                 if (page !== 2) return false;
                 if (posMode === 'sign') {
-                    const s = cfg(), isOem = s.signPlace !== 'map', st = readStatus(Date.now());
-                    const hs = UI.hitSign(x, y, isOem, hudTargetOf(st));
+                    const s = cfg();
+                    if (s.signPlace === 'oem') return false;
+                    const st = readStatus(Date.now());
+                    const hs = UI.hitSign(x, y, false, hudTargetOf(st));
                     if (!hs) return false;
                     const g = L.signGeometry(st, s, hs.target);
                     const grab = Math.max(g.size, 90);
@@ -671,7 +675,7 @@ mgu.run({
             }
             if (dragSign) {
                 if (phase === 'move' || phase === 'end') {
-                    const P = UI.signPics(cfg().signPlace !== 'map')[dragSign.t];
+                    const P = UI.signPics(cfg().signPlace === 'oem')[dragSign.t];
                     const ht = dragSign.t === 'hud' ? hudTargetOf(readStatus(Date.now())) : null;
                     const k = ht ? P.k * (UI.SIGN_TARGETS.hud.w / ht.w) : P.k;
                     const tx = (x - P.x) / k, ty = (y - P.y) / k;
