@@ -454,13 +454,13 @@ def build(app_id, language='en', preview_only=False, plain_version=False, langua
 
     manifest = manifest_for(json.loads(json.dumps(spec)))
     xml, uidesc, strings, state_ids = build_ui(spec, language)
-    unicode_resources(uidesc, strings, language)
+    unicode_resources(uidesc, strings, language, app_id=app_id)
     for lang, tbl in spec.get('strings', {}).items():
         strings.update(tbl)
     strings_en = strings
     if switchable:
         _, uidesc_en, strings_en, _ = build_ui(english, 'en')
-        unicode_resources(uidesc_en, strings_en, 'en')
+        unicode_resources(uidesc_en, strings_en, 'en', app_id=app_id)
         for lang, tbl in english.get('strings', {}).items():
             strings_en.update(tbl)
         assert set(strings_en) == set(strings), 'English and %s HMI strings differ in their ids' % language
@@ -559,7 +559,7 @@ def build(app_id, language='en', preview_only=False, plain_version=False, langua
     rt_spec = {k: (english if switchable else spec).get(k) for k in ('id', 'title', 'version', 'screens', 'settings', 'config', 'startWidget')}
     rt_spec['stateIds'] = state_ids
     json.dump(rt_spec, open(os.path.join(src, 'javascript', 'kit', 'app-spec.json'), 'w', encoding='utf-8', newline='\n'), indent=1)
-    locale = {'language': language, 'strings': load_locale(language)}
+    locale = {'language': language, 'strings': load_locale(language, app_id)}
     if switchable:
         locale['switchable'] = True
     if credit(language):

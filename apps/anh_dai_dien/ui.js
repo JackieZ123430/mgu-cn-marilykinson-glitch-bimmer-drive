@@ -228,7 +228,20 @@ function facePic(buf) {
     return null;
 }
 
-function draw(cv, G, t, v, act) {
+function draw(cv, G, t, v, act, words) {
+    if (words) {
+        const label = (value) => typeof value === 'string' &&
+            Object.prototype.hasOwnProperty.call(words, value) ? words[value] : value;
+        cv = new Proxy(cv, {
+            get(target, key) {
+                const value = target[key];
+                if (key === 'text' || key === 'textWidth') {
+                    return (s, ...args) => value.call(target, label(s), ...args);
+                }
+                return typeof value === 'function' ? value.bind(target) : value;
+            }
+        });
+    }
     act = act || {};
     if (v.mode === 'preview') return drawPreview(cv, G, t, v, act);
     cv.clear(t.bg);

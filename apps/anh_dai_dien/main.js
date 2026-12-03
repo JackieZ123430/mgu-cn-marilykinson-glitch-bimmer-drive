@@ -16,6 +16,7 @@ const mgu = require('./kit/mgu');
 const G = require('./kit/gauges');
 const { Canvas } = require('./kit/canvas');
 const UI = require('./ui');
+const { getLanguage, dict } = require('./kit/i18n');
 const { Player, FPS, FRAMES } = require('./preview');
 
 const RUN = process.env.ANH_RUN || '/run/anh-dai-dien';
@@ -176,7 +177,7 @@ mgu.run({
             if (key === lastKey && shown) return;
             lastKey = key; shown = true;
             const cv = ctx.canvas(UI.W, UI.H) || new Canvas(UI.W, UI.H);
-            UI.draw(cv, G, ctx.theme(), m, acts);
+            UI.draw(cv, G, ctx.theme(), m, acts, getLanguage() === 'zh-CN' ? dict : null);
             await ui.image('MAIN_GFX', cv);
         };
         const loop = ctx.loop('MAIN', 30, render);
